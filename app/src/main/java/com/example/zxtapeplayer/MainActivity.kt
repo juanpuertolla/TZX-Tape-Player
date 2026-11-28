@@ -1,0 +1,1616 @@
+package com.example.zxtapeplayer
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlin.concurrent.thread
+
+class MainActivity : ComponentActivity() {
+
+    private val sampleRate = 44100
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var playing = false
+
+    @Volatile
+    private var paused = false
+
+    @Volatile
+    private var sessionId = 0
+
+    @Volatile
+    private var audioTrack: AudioTrack? = null
+
+    private var audioThread: Thread? = null
+    private var loadedTzx by mutableStateOf<TzxFile?>(null)
+    private var currentBlockIndex = 0
+    private var currentPlaybackIndex = 0
+    private var playbackOrder = IntArray(0)
+
+    // Modo de máquina para el bloque condicional 0x2A.
+    private var mode48K by mutableStateOf(true)
+
+    // Elecciones para los bloques 0x28; clave: índice del bloque en el TZX.
+    private val selectChoices = mutableMapOf<Int, Int>()
+    private var pendingSelectIndices by mutableStateOf<List<Int>>(emptyList())
+    private var pendingSelectPosition by mutableIntStateOf(0)
+
+    // Mensajes TZX 0x31 (no generan PCM).
+    private var messageText by mutableStateOf<String?>(null)
+    @Volatile private var waitingForMessageConfirmation = false
+    private var messageToken = 0
+
+    private fun clearMessage() {
+        messageToken++
+        waitingForMessageConfirmation = false
+        messageText = null
+    }
+
+    // Duración estimada de cada bloque, en muestras.
+    private var blockSamples = LongArray(0)
+
+    // Posición inicial de cada bloque en la cinta.
+    private var blockStarts = LongArray(0)
+
+    private var totalSamples = 0L
+
+    // Posición desde la que comienza la sesión actual.
+    @Volatile
+    private var sessionStartSample = 0L
+
+    // Estado visible en Compose.
+    private var status by mutableStateOf("Ready")
+    private var fileName by mutableStateOf(
+        "No file selected"
+    )
+    private var customInfoDialog by mutableStateOf<TzxBlock.CustomInfo?>(null)
+
+    private var tapeProgress by mutableFloatStateOf(0f)
+    private var blockProgress by mutableFloatStateOf(0f)
+    private var displayedBlock by mutableIntStateOf(0)
+    private var elapsedSamples by mutableLongStateOf(0L)
+
+    // -----------------------------------------
+    // INFORMACIÓN DEL BLOQUE VISIBLE
+    // -----------------------------------------
+
+    private fun describeBlock(index: Int): String {
+        val tzx = loadedTzx ?: return "No tape loaded"
+        if (index !in tzx.blocks.indices) return "No block selected"
+
+        val block = tzx.blocks[index]
+
+        fun dataName(data: ByteArray): String {
+            val header = parseSpectrumHeader(data)
+            if (header != null) {
+                return header.name.ifEmpty { "(unnamed)" }
+            }
+
+            val previousHeader = if (index > 0) {
+                when (val previous = tzx.blocks[index - 1]) {
+                    is TzxBlock.StandardSpeedData -> parseSpectrumHeader(previous.data)
+                    is TzxBlock.TurboSpeedData -> parseSpectrumHeader(previous.data)
+                    else -> null
+                }
+            } else null
+
+            return previousHeader?.name?.takeIf { it.isNotEmpty() }
+                ?: "Data block"
+        }
+
+        // Presentación de las cabeceras estándar como en la ROM del Spectrum.
+        if (block is TzxBlock.StandardSpeedData) {
+            val header = parseSpectrumHeader(block.data) ?: run {
+                val previous = tzx.blocks.getOrNull(index - 1)
+                    as? TzxBlock.StandardSpeedData
+                val candidate = previous?.let { parseSpectrumHeader(it.data) }
+                candidate?.takeIf {
+                    block.data.size == it.dataLength + 2 &&
+                        block.data.isNotEmpty() &&
+                        (block.data[0].toInt() and 0xFF) == 0xFF
+                }
+            }
+            if (header != null) {
+                val label = when (header.type) {
+                    0 -> "Program"
+                    1 -> "Number array"
+                    2 -> "Character array"
+                    else -> "Bytes"
+                }
+                val name = header.name.ifEmpty { "(unnamed)" }
+                    .replace('\n', ' ').replace('\r', ' ')
+                return "$label: $name"
+            }
+        }
+
+        val (format, name) = when (block) {
+            is TzxBlock.StandardSpeedData -> "Standard Speed Data" to dataName(block.data)
+            is TzxBlock.TurboSpeedData -> "Turbo Speed Data" to dataName(block.data)
+            is TzxBlock.PureData -> "Pure Data" to "Data block"
+            is TzxBlock.DirectRecording -> "Direct Recording" to "Direct recording"
+            is TzxBlock.CswRecording -> "CSW Recording" to "CSW recording"
+            is TzxBlock.GeneralizedData -> "Generalized Data" to "Generalized data"
+            is TzxBlock.PureTone -> "Pure Tone" to "Pure tone"
+            is TzxBlock.PulseSequence -> "Pulse Sequence" to "Pulse sequence"
+            is TzxBlock.JumpToBlock -> "Jump to Block" to "Relative jump ${block.relativeOffset}"
+            is TzxBlock.LoopStart -> "Loop Start" to "Loop start"
+            is TzxBlock.LoopEnd -> "Loop End" to "Loop end"
+            is TzxBlock.CallSequence -> "Call Sequence" to "Sequence of ${block.relativeOffsets.size} calls"
+            is TzxBlock.ReturnFromSequence -> "Return from Sequence" to "Return from sequence"
+            is TzxBlock.SelectBlock -> "Select Block" to "Path selection (${block.options.size} options)"
+            is TzxBlock.StopTape48K -> "Stop Tape 48K" to "Stop in 48K mode"
+            is TzxBlock.TextDescription -> "Text Description" to block.text
+            is TzxBlock.MessageBlock -> "Message Block" to block.message
+            is TzxBlock.ArchiveInfo -> "Archive Info" to
+                    (block.entries.firstOrNull { it.type == 0 }?.text
+                        ?: "Archive information (${block.entries.size} entries)")
+            is TzxBlock.HardwareInfo -> "Hardware Type" to "Hardware (${block.entries.size} entries)"
+            is TzxBlock.IgnoredBlock -> "TZX 0x${block.blockId.toString(16).uppercase()}" to "Ignored block"
+            is TzxBlock.CustomInfo -> "Custom Info" to block.identifier.trimEnd(' ', '\u0000')
+            is TzxBlock.SetSignalLevel -> "Set Signal Level" to "Signal level ${block.level}"
+            is TzxBlock.GroupStart -> "Group Start" to block.name
+            is TzxBlock.GroupEnd -> "Group End" to "Group end"
+            is TzxBlock.Pause -> "Pause" to
+                    if (block.durationMs == 0) "Automatic stop" else "Pause"
+        }
+
+        return "Name: ${name.replace('\n', ' ').replace('\r', ' ')} - $format"
+    }
+
+    // -----------------------------------------
+    // PREPARAR DURACIONES
+    // -----------------------------------------
+
+    private fun prepareProgress(tzx: TzxFile) {
+        // Expandir la secuencia de ejecución: las repeticiones cuentan también
+        // para el tiempo total y la barra de progreso.
+        data class LoopFrame(val firstIndex: Int, var remaining: Int)
+        data class CallFrame(val callIndex: Int, val offsets: List<Int>, var nextCall: Int)
+        val stack = ArrayDeque<LoopFrame>()
+        val calls = ArrayDeque<CallFrame>()
+        val order = ArrayList<Int>()
+        var index = 0
+        val maxEntries = 500_000
+
+        while (index < tzx.blocks.size) {
+            if (order.size >= maxEntries) {
+                throw TzxFormatException("Too many TZX repetitions (limit: $maxEntries blocks)")
+            }
+            val block = tzx.blocks[index]
+            order.add(index)
+            when (block) {
+                is TzxBlock.JumpToBlock -> {
+                    val destination = index.toLong() + block.relativeOffset
+                    if (destination < 0L || destination >= tzx.blocks.size.toLong()) {
+                        throw TzxFormatException(
+                            "TZX 0x23 jump out of range: block ${index + 1}, destination ${destination + 1}"
+                        )
+                    }
+                    // Un salto explícito cambia el flujo; descartamos bucles pendientes.
+                    stack.clear()
+                    calls.clear()
+                    index = destination.toInt()
+                }
+                is TzxBlock.SelectBlock -> {
+                    val chosen = selectChoices[index] ?: 0
+                    if (chosen !in block.options.indices) {
+                        throw TzxFormatException("Invalid 0x28 option in block ${index + 1}")
+                    }
+                    val destination = index.toLong() + block.options[chosen].relativeOffset
+                    if (destination !in 0L until tzx.blocks.size.toLong()) {
+                        throw TzxFormatException("0x28 destination out of range in block ${index + 1}")
+                    }
+                    // Igual que un salto explícito: se abandona el contexto anterior.
+                    stack.clear()
+                    calls.clear()
+                    index = destination.toInt()
+                }
+                is TzxBlock.CallSequence -> {
+                    if (block.relativeOffsets.isEmpty()) {
+                        index++
+                    } else {
+                        if (calls.size >= 64) {
+                            throw TzxFormatException("Too many nested TZX calls")
+                        }
+                        val destination = index.toLong() + block.relativeOffsets[0]
+                        if (destination !in 0L until tzx.blocks.size.toLong()) {
+                            throw TzxFormatException("Call Sequence destination out of range in block ${index + 1}")
+                        }
+                        calls.addLast(CallFrame(index, block.relativeOffsets, 1))
+                        index = destination.toInt()
+                    }
+                }
+                is TzxBlock.ReturnFromSequence -> {
+                    if (calls.isEmpty()) {
+                        throw TzxFormatException("Return from Sequence without Call Sequence")
+                    }
+                    val frame = calls.last()
+                    if (frame.nextCall < frame.offsets.size) {
+                        val destination = frame.callIndex.toLong() + frame.offsets[frame.nextCall]
+                        if (destination !in 0L until tzx.blocks.size.toLong()) {
+                            throw TzxFormatException("Call Sequence destination out of range in block ${frame.callIndex + 1}")
+                        }
+                        frame.nextCall++
+                        index = destination.toInt()
+                    } else {
+                        calls.removeLast()
+                        index = frame.callIndex + 1
+                    }
+                }
+                is TzxBlock.LoopStart -> {
+                    if (block.repetitions < 1) {
+                        throw TzxFormatException("Invalid TZX loop repetition count")
+                    }
+                    stack.addLast(LoopFrame(index + 1, block.repetitions))
+                    index++
+                }
+                is TzxBlock.LoopEnd -> {
+                    if (stack.isEmpty()) {
+                        throw TzxFormatException("TZX loop end without start")
+                    }
+                    val frame = stack.last()
+                    frame.remaining--
+                    if (frame.remaining > 0) index = frame.firstIndex
+                    else {
+                        stack.removeLast()
+                        index++
+                    }
+                }
+                else -> index++
+            }
+        }
+        if (stack.isNotEmpty()) {
+            throw TzxFormatException("Unclosed TZX loop")
+        }
+        if (calls.isNotEmpty()) {
+            throw TzxFormatException("Call Sequence without 0x27 return")
+        }
+
+        playbackOrder = order.toIntArray()
+        blockSamples = LongArray(playbackOrder.size)
+        blockStarts = LongArray(playbackOrder.size + 1)
+        var accumulated = 0L
+        for (step in playbackOrder.indices) {
+            blockStarts[step] = accumulated
+            val samples = PulseGenerator.calculateBlockSamples(
+                tzx.blocks[playbackOrder[step]], sampleRate = sampleRate
+            )
+            blockSamples[step] = samples
+            accumulated += samples
+        }
+        blockStarts[playbackOrder.size] = accumulated
+        totalSamples = accumulated
+        currentPlaybackIndex = 0
+        resetProgress()
+    }
+
+    private fun resetProgress() {
+
+        tapeProgress = 0f
+        blockProgress = 0f
+        elapsedSamples = 0L
+
+        displayedBlock =
+            if (loadedTzx == null) 0 else 1
+    }
+
+    // -----------------------------------------
+    // FORMATO DEL TIEMPO
+    // -----------------------------------------
+
+    private fun formatTime(samples: Long): String {
+
+        val seconds =
+            (samples.coerceAtLeast(0L) / sampleRate)
+
+        val minutes = seconds / 60
+        val remainingSeconds = seconds % 60
+
+        return "%02d:%02d".format(
+            minutes,
+            remainingSeconds
+        )
+    }
+
+    // -----------------------------------------
+    // ACTUALIZAR INDICADORES
+    // -----------------------------------------
+
+    private fun updateProgress(position: Long) {
+
+        val tzx = loadedTzx ?: return
+
+        if (tzx.blocks.isEmpty()) return
+
+        val safePosition =
+            position.coerceIn(0L, totalSamples)
+
+        elapsedSamples = safePosition
+
+        tapeProgress =
+            if (totalSamples > 0L) {
+                safePosition.toFloat() /
+                        totalSamples.toFloat()
+            } else {
+                1f
+            }
+
+        // Localizar el bloque correspondiente
+        // a la posición de reproducción.
+
+        var index = playbackOrder.lastIndex
+
+        for (i in playbackOrder.indices) {
+
+            if (safePosition < blockStarts[i + 1]) {
+                index = i
+                break
+            }
+        }
+
+        displayedBlock = if (index >= 0) playbackOrder[index] + 1 else 0
+
+        val length = blockSamples[index]
+
+        val positionInsideBlock =
+            (safePosition - blockStarts[index])
+                .coerceIn(0L, length)
+
+        blockProgress =
+            if (length > 0L) {
+                positionInsideBlock.toFloat() /
+                        length.toFloat()
+            } else {
+                1f
+            }
+    }
+
+    // -----------------------------------------
+    // CONSULTAR AUDIO REALMENTE REPRODUCIDO
+    // -----------------------------------------
+
+    private fun refreshPlaybackProgress(id: Int) {
+
+        if (!isSessionActive(id)) return
+
+        val track = audioTrack ?: return
+
+        val framesPlayed =
+            track.playbackHeadPosition.toLong() and
+                    0xFFFFFFFFL
+
+        updateProgress(
+            sessionStartSample + framesPlayed
+        )
+    }
+
+    // -----------------------------------------
+    // ACTUALIZACIÓN PERIÓDICA DE LA INTERFAZ
+    // -----------------------------------------
+
+    private fun startProgressUpdates(id: Int) {
+
+        val updater = object : Runnable {
+
+            override fun run() {
+
+                if (!isSessionActive(id)) return
+
+                refreshPlaybackProgress(id)
+
+                mainHandler.postDelayed(this, 100)
+            }
+        }
+
+        mainHandler.post(updater)
+    }
+
+    // -----------------------------------------
+    // CONTROL DE SESIONES
+    // -----------------------------------------
+
+    private fun isSessionActive(id: Int): Boolean {
+        return playing && sessionId == id
+    }
+
+    // -----------------------------------------
+    // PAUSA
+    // -----------------------------------------
+
+    private fun pauseAudio() {
+
+        if (!playing || paused) return
+
+        paused = true
+
+        audioTrack?.let { track ->
+
+            try {
+                track.pause()
+            } catch (_: Exception) {
+            }
+        }
+
+        refreshPlaybackProgress(sessionId)
+
+        status = "Paused"
+    }
+
+    // -----------------------------------------
+    // CONTINUAR
+    // -----------------------------------------
+
+    private fun resumeAudio() {
+
+        if (!playing || !paused) return
+
+        try {
+
+            audioTrack?.play()
+
+            paused = false
+            status = "Playing"
+
+        } catch (e: Exception) {
+
+            status =
+                "Resume error: ${e.message}"
+        }
+    }
+
+    // -----------------------------------------
+    // DETENER Y REBOBINAR
+    // -----------------------------------------
+
+    private fun stopAudio(
+        resetPosition: Boolean = true
+    ) {
+
+        clearMessage()
+        sessionId++
+        playing = false
+        paused = false
+
+        val track = audioTrack
+        audioTrack = null
+
+        try {
+            track?.pause()
+            track?.flush()
+        } catch (_: Exception) {
+        }
+
+        audioThread?.interrupt()
+        audioThread = null
+
+        if (resetPosition) {
+
+            currentBlockIndex = 0
+            currentPlaybackIndex = 0
+            sessionStartSample = 0L
+
+            resetProgress()
+        }
+    }
+
+    // Saltar al bloque anterior o siguiente en el orden real de reproducción.
+    // Detenemos la sesión para evitar que el hilo anterior siga escribiendo audio.
+    private fun skipBlock(direction: Int) {
+        if (loadedTzx == null || playbackOrder.isEmpty()) return
+
+        val base = if (playing) {
+            // El bloque mostrado refleja la posición audible (AudioTrack).
+            val shown = displayedBlock - 1
+            val candidate = playbackOrder.indices.firstOrNull {
+                playbackOrder[it] == shown && it >= currentPlaybackIndex
+            }
+            candidate ?: currentPlaybackIndex.coerceIn(playbackOrder.indices)
+        } else {
+            currentPlaybackIndex.coerceIn(playbackOrder.indices)
+        }
+
+        val target = (base + direction).coerceIn(playbackOrder.indices)
+        stopAudio(resetPosition = false)
+        currentPlaybackIndex = target
+        currentBlockIndex = playbackOrder[target]
+        sessionStartSample = blockStarts[target]
+        updateProgress(sessionStartSample)
+        // Permitir seleccionar bloques sin duración.
+        displayedBlock = currentBlockIndex + 1
+        blockProgress = 0f
+        status = "Block ${currentBlockIndex + 1} selected"
+    }
+
+    // -----------------------------------------
+    // ESPERAR DURANTE PAUSA
+    // -----------------------------------------
+
+    private fun waitWhilePaused(id: Int) {
+
+        while (
+            isSessionActive(id) &&
+            paused
+        ) {
+            Thread.sleep(10)
+        }
+    }
+
+    // -----------------------------------------
+    // ESPERAR FINAL DEL AUDIO EN COLA
+    // -----------------------------------------
+
+    private fun waitForPlayback(
+        track: AudioTrack,
+        framesWritten: Long,
+        id: Int
+    ) {
+
+        while (isSessionActive(id)) {
+
+            waitWhilePaused(id)
+
+            if (!isSessionActive(id)) break
+
+            val framesPlayed =
+                track.playbackHeadPosition.toLong() and
+                        0xFFFFFFFFL
+
+            if (framesPlayed >= framesWritten) {
+                break
+            }
+
+            Thread.sleep(10)
+        }
+    }
+
+    // -----------------------------------------
+    // REPRODUCIR
+    // -----------------------------------------
+
+    private fun playTzx() {
+
+        if (playing && paused) {
+            resumeAudio()
+            return
+        }
+
+        if (playing) return
+
+        val tzx = loadedTzx
+
+        if (tzx == null) {
+
+            status =
+                "Select a TZX file first"
+
+            return
+        }
+
+        if (tzx.blocks.isEmpty()) {
+
+            status = "The tape contains no blocks"
+            return
+        }
+
+        if (currentPlaybackIndex >= playbackOrder.size) {
+            currentPlaybackIndex = 0
+        }
+
+        val startIndex = currentPlaybackIndex
+
+        sessionStartSample =
+            blockStarts[startIndex]
+
+        updateProgress(sessionStartSample)
+
+        sessionId++
+        val id = sessionId
+
+        playing = true
+        paused = false
+
+        status = "Starting playback..."
+
+        startProgressUpdates(id)
+
+        audioThread = thread(name = "ZXAudio") {
+
+            var track: AudioTrack? = null
+
+            var finalStatus = "Stopped"
+            var nextIndex = startIndex
+
+            try {
+
+                val minBuffer =
+                    AudioTrack.getMinBufferSize(
+                        sampleRate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    )
+
+                if (minBuffer <= 0) {
+
+                    throw IllegalStateException(
+                        "Audio buffer unavailable"
+                    )
+                }
+
+                val localTrack =
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(
+                                    AudioAttributes.USAGE_MEDIA
+                                )
+                                .setContentType(
+                                    AudioAttributes.CONTENT_TYPE_MUSIC
+                                )
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setSampleRate(sampleRate)
+                                .setChannelMask(
+                                    AudioFormat.CHANNEL_OUT_MONO
+                                )
+                                .setEncoding(
+                                    AudioFormat.ENCODING_PCM_16BIT
+                                )
+                                .build()
+                        )
+                        .setBufferSizeInBytes(
+                            maxOf(
+                                minBuffer * 2,
+                                PulseGenerator.CHUNK_SIZE * 2
+                            )
+                        )
+                        .setTransferMode(
+                            AudioTrack.MODE_STREAM
+                        )
+                        .build()
+
+                track = localTrack
+
+                if (
+                    localTrack.state !=
+                    AudioTrack.STATE_INITIALIZED
+                ) {
+
+                    throw IllegalStateException(
+                        "AudioTrack not initialized"
+                    )
+                }
+
+                if (isSessionActive(id)) {
+
+                    audioTrack = localTrack
+
+                    if (!paused) {
+                        localTrack.play()
+                    }
+
+                    val generator =
+                        PulseGenerator(
+                            sampleRate = sampleRate
+                        )
+
+                    val buffer =
+                        ShortArray(
+                            PulseGenerator.CHUNK_SIZE
+                        )
+
+                    var framesWritten = 0L
+                    var stopAtPause = false
+
+                    for (
+                    index in startIndex
+                            until playbackOrder.size
+                    ) {
+
+                        if (!isSessionActive(id)) break
+
+                        waitWhilePaused(id)
+
+                        if (!isSessionActive(id)) break
+
+                        val sourceIndex = playbackOrder[index]
+                        val block = tzx.blocks[sourceIndex]
+
+                        runOnUiThread {
+
+                            if (
+                                isSessionActive(id) &&
+                                !paused
+                            ) {
+
+                                status =
+                                    "Playing block " +
+                                            "${sourceIndex + 1} of " +
+                                            "${tzx.blocks.size}"
+                            }
+                        }
+
+                        when (block) {
+
+                            is TzxBlock.StandardSpeedData -> {
+
+                                generator.startStandardBlock(
+                                    data = block.data,
+                                    pilotCount =
+                                        block.pilotCount,
+                                    pauseMs = block.pauseMs
+                                )
+                            }
+
+                            is TzxBlock.TurboSpeedData -> {
+
+                                generator.startTurboBlock(
+                                    block
+                                )
+                            }
+
+                            is TzxBlock.PureData -> {
+                                generator.startPureData(block)
+                            }
+
+                            is TzxBlock.DirectRecording -> {
+                                generator.startDirectRecording(block)
+                            }
+
+                            is TzxBlock.CswRecording -> {
+                                generator.startCswRecording(block)
+                            }
+
+                            is TzxBlock.GeneralizedData -> {
+                                generator.startGeneralizedData(block)
+                            }
+
+                            is TzxBlock.PureTone -> {
+
+                                generator.startPureTone(block)
+                            }
+
+                            is TzxBlock.PulseSequence -> {
+                                generator.startPulseSequence(block)
+                            }
+
+                            is TzxBlock.SetSignalLevel -> {
+                                generator.setSignalLevel(block.level)
+                            }
+
+                            is TzxBlock.GroupStart, TzxBlock.GroupEnd,
+                            is TzxBlock.LoopStart, TzxBlock.LoopEnd,
+                            is TzxBlock.JumpToBlock,
+                            is TzxBlock.CallSequence, is TzxBlock.ReturnFromSequence,
+                            is TzxBlock.SelectBlock, is TzxBlock.ArchiveInfo,
+                            is TzxBlock.TextDescription, is TzxBlock.CustomInfo,
+                            is TzxBlock.HardwareInfo, is TzxBlock.IgnoredBlock -> {
+                                // Metadatos: no modifican el generador ni emiten muestras.
+                            }
+
+                            is TzxBlock.MessageBlock -> {
+                                // 0 segundos: detener el avance hasta confirmar.
+                                // Otros valores: mostrar durante N segundos sin añadir PCM.
+                                if (block.durationSeconds == 0) {
+                                    waitForPlayback(localTrack, framesWritten, id)
+                                    if (!isSessionActive(id)) break
+                                    waitingForMessageConfirmation = true
+                                }
+                                runOnUiThread {
+                                    if (isSessionActive(id)) {
+                                        messageToken++
+                                        val token = messageToken
+                                        messageText = block.message
+                                        if (block.durationSeconds > 0) {
+                                            mainHandler.postDelayed({
+                                                if (messageToken == token && sessionId == id) {
+                                                    messageText = null
+                                                }
+                                            }, block.durationSeconds * 1000L)
+                                        }
+                                    }
+                                }
+                                if (block.durationSeconds == 0) {
+                                    while (isSessionActive(id) && waitingForMessageConfirmation) {
+                                        Thread.sleep(10)
+                                    }
+                                }
+                            }
+
+                            is TzxBlock.StopTape48K -> {
+                                if (mode48K) {
+                                    // Dejar sonar todo el audio ya escrito antes de detener.
+                                    waitForPlayback(localTrack, framesWritten, id)
+                                    if (isSessionActive(id)) {
+                                        nextIndex = index + 1
+                                        stopAtPause = true
+                                    }
+                                    break
+                                }
+                                // En 128K no se emiten muestras ni se detiene.
+                            }
+
+                            is TzxBlock.Pause -> {
+
+                                if (block.durationMs == 0) {
+
+                                    waitForPlayback(
+                                        localTrack,
+                                        framesWritten,
+                                        id
+                                    )
+
+                                    if (isSessionActive(id)) {
+
+                                        nextIndex = index + 1
+                                        stopAtPause = true
+                                    }
+
+                                    break
+
+                                } else {
+
+                                    generator.startPause(
+                                        block.durationMs
+                                    )
+                                }
+                            }
+                        }
+
+                        while (
+                            isSessionActive(id) &&
+                            !generator.isFinished()
+                        ) {
+
+                            waitWhilePaused(id)
+
+                            if (!isSessionActive(id)) break
+
+                            val count =
+                                generator.fillBuffer(buffer)
+
+                            if (count <= 0) break
+
+                            var offset = 0
+
+                            while (
+                                offset < count &&
+                                isSessionActive(id)
+                            ) {
+
+                                waitWhilePaused(id)
+
+                                if (!isSessionActive(id)) break
+
+                                val written =
+                                    localTrack.write(
+                                        buffer,
+                                        offset,
+                                        count - offset,
+                                        AudioTrack.WRITE_NON_BLOCKING
+                                    )
+
+                                if (written < 0) {
+
+                                    throw IllegalStateException(
+                                        "Audio error: $written"
+                                    )
+                                }
+
+                                if (written == 0) {
+
+                                    Thread.sleep(5)
+
+                                } else {
+
+                                    offset += written
+                                    framesWritten += written
+                                }
+                            }
+                        }
+
+                        if (!isSessionActive(id)) break
+
+                        nextIndex = index + 1
+                    }
+
+                    if (isSessionActive(id)) {
+
+                        if (stopAtPause) {
+
+                            finalStatus =
+                                "Tape paused. " +
+                                        "Press PLAY"
+
+                        } else {
+
+                            // Añadir 2 segundos de silencio digital al final de la cinta.
+                            // No modificar las pausas internas ni el estado del generador.
+                            generator.startFinalSilence()
+                            while (isSessionActive(id) && !generator.isFinished()) {
+                                waitWhilePaused(id)
+                                if (!isSessionActive(id)) break
+                                val count = generator.fillBuffer(buffer)
+                                if (count <= 0) break
+                                var offset = 0
+                                while (offset < count && isSessionActive(id)) {
+                                    waitWhilePaused(id)
+                                    if (!isSessionActive(id)) break
+                                    val written = localTrack.write(
+                                        buffer, offset, count - offset,
+                                        AudioTrack.WRITE_NON_BLOCKING
+                                    )
+                                    if (written < 0) {
+                                        throw IllegalStateException("Audio error: $written")
+                                    }
+                                    if (written == 0) Thread.sleep(5)
+                                    else {
+                                        offset += written
+                                        framesWritten += written
+                                    }
+                                }
+                            }
+
+                            waitForPlayback(
+                                localTrack,
+                                framesWritten,
+                                id
+                            )
+
+                            if (isSessionActive(id)) {
+
+                                finalStatus =
+                                    "End of tape"
+
+                                nextIndex = 0
+                            }
+                        }
+                    }
+                }
+
+            } catch (_: InterruptedException) {
+
+                // Detención solicitada.
+
+            } catch (e: Exception) {
+
+                finalStatus =
+                    "Playback error: ${e.message}"
+
+            } finally {
+
+                // Capturar el último punto reproducido
+                // antes de liberar AudioTrack.
+
+                val finishedNormally =
+                    isSessionActive(id) &&
+                            finalStatus == "End of tape"
+
+                track?.let { localTrack ->
+
+                    try {
+                        localTrack.pause()
+                    } catch (_: Exception) {
+                    }
+
+                    if (isSessionActive(id)) {
+
+                        val framesPlayed =
+                            localTrack.playbackHeadPosition
+                                .toLong() and 0xFFFFFFFFL
+
+                        val position =
+                            sessionStartSample + framesPlayed
+
+                        runOnUiThread {
+
+                            if (sessionId == id) {
+
+                                if (finishedNormally) {
+
+                                    updateProgress(
+                                        totalSamples
+                                    )
+
+                                } else {
+
+                                    updateProgress(position)
+                                }
+                            }
+                        }
+                    }
+
+                    try {
+                        localTrack.flush()
+                    } catch (_: Exception) {
+                    }
+
+                    try {
+                        localTrack.release()
+                    } catch (_: Exception) {
+                    }
+
+                    if (audioTrack === localTrack) {
+                        audioTrack = null
+                    }
+                }
+
+                runOnUiThread {
+
+                    if (sessionId == id) {
+
+                        playing = false
+                        paused = false
+
+                        currentPlaybackIndex = nextIndex
+                        currentBlockIndex = if (nextIndex in playbackOrder.indices) playbackOrder[nextIndex] else 0
+                        status = finalStatus
+
+                        audioThread = null
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------
+    // NOMBRE DEL ARCHIVO
+    // -----------------------------------------
+
+    private fun getFileName(uri: Uri): String {
+
+        var name = "TZX file"
+
+        contentResolver.query(
+            uri,
+            null,
+            null,
+            null,
+            null
+        )?.use { cursor ->
+
+            val index =
+                cursor.getColumnIndex(
+                    OpenableColumns.DISPLAY_NAME
+                )
+
+            if (
+                index >= 0 &&
+                cursor.moveToFirst()
+            ) {
+
+                name =
+                    cursor.getString(index) ?: name
+            }
+        }
+
+        return name
+    }
+
+    // -----------------------------------------
+    // INTERFAZ
+    // -----------------------------------------
+
+    override fun onCreate(
+        savedInstanceState: Bundle?
+    ) {
+
+        super.onCreate(savedInstanceState)
+
+        setContent {
+
+            val systemDark = isSystemInDarkTheme()
+            var darkOverride by remember { mutableStateOf<Boolean?>(null) }
+            val dark = darkOverride ?: systemDark
+
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+
+                val filePicker =
+                    rememberLauncherForActivityResult(
+                        contract =
+                            ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+
+                        if (uri != null) {
+
+                            stopAudio()
+                            selectChoices.clear()
+                            pendingSelectIndices = emptyList()
+                            pendingSelectPosition = 0
+
+                            try {
+
+                                val bytes =
+                                    contentResolver
+                                        .openInputStream(uri)
+                                        ?.use {
+                                            it.readBytes()
+                                        }
+                                        ?: throw Exception(
+                                            "Could not open the file"
+                                        )
+
+                                val tzx =
+                                    TzxParser.parse(bytes)
+
+                                loadedTzx = tzx
+                                currentBlockIndex = 0
+
+                                val selectIndices = tzx.blocks.indices.filter {
+                                    tzx.blocks[it] is TzxBlock.SelectBlock
+                                }
+                                pendingSelectIndices = selectIndices
+                                pendingSelectPosition = 0
+                                // La duración se calcula después de elegir las rutas.
+                                if (selectIndices.isEmpty()) prepareProgress(tzx)
+                                else {
+                                    playbackOrder = IntArray(0)
+                                    blockSamples = LongArray(0)
+                                    blockStarts = LongArray(0)
+                                    totalSamples = 0L
+                                    resetProgress()
+                                }
+
+                                fileName = getFileName(uri)
+
+                                status = if (selectIndices.isEmpty())
+                                    "TZX loaded successfully"
+                                else "Select the tape options"
+
+                            } catch (e: Exception) {
+
+                                loadedTzx = null
+                                currentBlockIndex = 0
+                                currentPlaybackIndex = 0
+                                playbackOrder = IntArray(0)
+                                pendingSelectIndices = emptyList()
+                                selectChoices.clear()
+
+                                fileName =
+                                    "No file loaded"
+
+
+                                blockSamples = LongArray(0)
+                                blockStarts = LongArray(0)
+                                totalSamples = 0L
+
+                                resetProgress()
+
+                                status =
+                                    "Error: ${e.message}"
+                            }
+                        }
+                    }
+
+                customInfoDialog?.let { info ->
+                    var hex by remember(info) { mutableStateOf(false) }
+                    val content = remember(info, hex) {
+                        if (hex) info.data.joinToString(" ") { "%02X".format(it.toInt() and 255) }
+                        else normalizeTzxText(info.data.joinToString("") {
+                            val c = (it.toInt() and 255).toChar()
+                            if (c == '\n' || c == '\r' || c == '\t' || !c.isISOControl()) c.toString()
+                            else "·"
+                        })
+                    }
+                    AlertDialog(
+                        onDismissRequest = { customInfoDialog = null },
+                        title = { Text(info.identifier.trimEnd(' ', '\u0000')) },
+                        text = {
+                            Column {
+                                Text("${info.data.size} bytes")
+                                Row {
+                                    TextButton(onClick = { hex = false }) { Text("TEXT") }
+                                    TextButton(onClick = { hex = true }) { Text("HEX") }
+                                }
+                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                    Text(content.ifEmpty { "(no data)" },
+                                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                                }
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = { customInfoDialog = null }) { Text("CLOSE") } }
+                    )
+                }
+
+                // Diálogo TZX 0x31. Los mensajes temporizados no bloquean el audio.
+                messageText?.let { message ->
+                    AlertDialog(
+                        onDismissRequest = {
+                            if (!waitingForMessageConfirmation) clearMessage()
+                        },
+                        title = { Text("TZX tape message") },
+                        text = { Text(message) },
+                        confirmButton = {
+                            TextButton(onClick = { clearMessage() }) { Text("OK") }
+                        }
+                    )
+                }
+
+                // Mostrar las opciones TZX 0x28 antes de calcular el recorrido.
+                val selectionIndex = pendingSelectIndices.getOrNull(pendingSelectPosition)
+                val selectionBlock = selectionIndex?.let { idx ->
+                    loadedTzx?.blocks?.getOrNull(idx) as? TzxBlock.SelectBlock
+                }
+                if (selectionIndex != null && selectionBlock != null) {
+                    AlertDialog(
+                        onDismissRequest = { /* Elección obligatoria */ },
+                        title = { Text("TZX selection · block ${selectionIndex + 1}") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                selectionBlock.options.forEachIndexed { optionIndex, option ->
+                                    TextButton(
+                                        onClick = {
+                                            selectChoices[selectionIndex] = optionIndex
+                                            if (pendingSelectPosition + 1 < pendingSelectIndices.size) {
+                                                pendingSelectPosition++
+                                            } else {
+                                                pendingSelectIndices = emptyList()
+                                                pendingSelectPosition = 0
+                                                try {
+                                                    loadedTzx?.let { prepareProgress(it) }
+                                                    status = "TZX loaded successfully"
+                                                } catch (e: Exception) {
+                                                    playbackOrder = IntArray(0)
+                                                    status = "Error: ${e.message}"
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(option.description.ifBlank { "Option ${optionIndex + 1}" })
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {}
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp),
+                    horizontalAlignment =
+                        Alignment.CenterHorizontally,
+                    verticalArrangement =
+                        Arrangement.Center
+                ) {
+
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "ZX TAPE PLAYER",
+                            modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
+                            style = MaterialTheme.typography.headlineMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = { darkOverride = !dark },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                                .size(40.dp)
+                                .semantics { contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode" }
+                        ) {
+                            Text(if (dark) "☀" else "☾", fontSize = 23.sp)
+                        }
+                    }
+
+                    Spacer(
+                        Modifier.height(12.dp)
+                    )
+
+                    Text(
+                        "PCM Mono · 44100 Hz · 16 bits",
+                        style =
+                            MaterialTheme.typography.bodySmall
+                    )
+
+                    Spacer(
+                        Modifier.height(20.dp)
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Spectrum: ${if (mode48K) "48K" else "128K"}")
+                        Switch(
+                            checked = mode48K,
+                            onCheckedChange = { mode48K = it },
+                            enabled = !playing
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Button(
+                        onClick = {
+                            filePicker.launch(
+                                arrayOf("*/*")
+                            )
+                        }
+                    ) {
+
+                        Text("OPEN TZX")
+                    }
+
+                    Spacer(
+                        Modifier.height(8.dp)
+                    )
+
+                    Text(
+                        fileName,
+                        style =
+                            MaterialTheme.typography.bodyMedium
+                    )
+
+                    Spacer(
+                        Modifier.height(20.dp)
+                    )
+
+                    // -----------------------------
+                    // PROGRESO TOTAL
+                    // -----------------------------
+
+                    Text(
+                        "TAPE PROGRESS",
+                        style =
+                            MaterialTheme.typography.labelMedium
+                    )
+
+                    Spacer(
+                        Modifier.height(6.dp)
+                    )
+
+                    LinearProgressIndicator(
+                        progress = { tapeProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(
+                        Modifier.height(6.dp)
+                    )
+
+                    Text(
+                        "${(tapeProgress * 100).toInt()} %",
+                        style =
+                            MaterialTheme.typography.bodySmall
+                    )
+
+                    Spacer(
+                        Modifier.height(16.dp)
+                    )
+
+                    // -----------------------------
+                    // PROGRESO DEL BLOQUE
+                    // -----------------------------
+
+                    val blockCount =
+                        loadedTzx?.blocks?.size ?: 0
+
+                    Text(
+                        "BLOCK $displayedBlock OF $blockCount",
+                        style =
+                            MaterialTheme.typography.labelMedium
+                    )
+
+                    Spacer(
+                        Modifier.height(6.dp)
+                    )
+
+                    LinearProgressIndicator(
+                        progress = { blockProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(
+                        Modifier.height(6.dp)
+                    )
+
+                    Text(
+                        "${(blockProgress * 100).toInt()} %",
+                        style =
+                            MaterialTheme.typography.bodySmall
+                    )
+
+                    Spacer(
+                        Modifier.height(16.dp)
+                    )
+
+                    // -----------------------------
+                    // TIEMPO
+                    // -----------------------------
+
+                    Text(
+                        "TIME: " +
+                                "${formatTime(elapsedSamples)} / " +
+                                formatTime(totalSamples),
+                        style =
+                            MaterialTheme.typography.bodyMedium
+                    )
+
+                    Spacer(
+                        Modifier.height(20.dp)
+                    )
+
+                    // -----------------------------
+                    // CONTROLES
+                    // -----------------------------
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { skipBlock(-1) },
+                            enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Text("⏮", style = MaterialTheme.typography.headlineMedium)
+                        }
+
+                        IconButton(
+                            onClick = { playTzx() },
+                            enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Text("▶", style = MaterialTheme.typography.headlineMedium)
+                        }
+
+                        IconButton(
+                            onClick = { pauseAudio() },
+                            enabled = playing && !paused,
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Text("⏸", style = MaterialTheme.typography.headlineMedium)
+                        }
+
+                        IconButton(
+                            onClick = {
+                                stopAudio()
+                                status = "Stopped - Start of tape"
+                            },
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Text("■", style = MaterialTheme.typography.headlineMedium)
+                        }
+
+                        IconButton(
+                            onClick = { skipBlock(1) },
+                            enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Text("⏭", style = MaterialTheme.typography.headlineMedium)
+                        }
+                    }
+
+                    Text(
+                        describeBlock(displayedBlock - 1),
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    val archiveBlocks = remember(loadedTzx) {
+                        loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.ArchiveInfo>()
+                    }
+                    val hardwareBlocks = remember(loadedTzx) {
+                        loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.HardwareInfo>()
+                    }
+                    val customBlocks = remember(loadedTzx) {
+                        loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.CustomInfo>()
+                    }
+                    if (archiveBlocks.isNotEmpty() || hardwareBlocks.isNotEmpty()) {
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                Text("Game Info", style = MaterialTheme.typography.titleSmall)
+                                val scroll = key(loadedTzx) { rememberScrollState() }
+                                val thumbColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
+                                    Column(modifier = Modifier.fillMaxWidth().padding(end = 12.dp).verticalScroll(scroll),
+                                        verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                        archiveBlocks.forEachIndexed { index, archive ->
+                                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
+                                            archive.entries.forEach { entry ->
+                                                val label = when (entry.type) {
+                                                    0 -> "Title"
+                                                    1 -> "Publisher"
+                                                    2 -> "Author"
+                                                    3 -> "Year"
+                                                    4 -> "Language"
+                                                    5 -> "Type"
+                                                    6 -> "Price"
+                                                    7 -> "Protection / loader"
+                                                    8 -> "Origin"
+                                                    255 -> "Comments"
+                                                    else -> "Type 0x%02X".format(entry.type)
+                                                }
+                                                Text("$label: ${entry.text}", style = MaterialTheme.typography.bodySmall,
+                                                    lineHeight = 15.sp)
+                                            }
+                                        }
+                                        hardwareBlocks.forEachIndexed { index, hardware ->
+                                            if (archiveBlocks.isNotEmpty() || index > 0) {
+                                                HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
+                                            }
+                                            Text("Hardware", style = MaterialTheme.typography.labelMedium)
+                                            hardware.entries.forEach { entry ->
+                                                Text("${entry.category}: ${entry.device} - ${entry.status}",
+                                                    style = MaterialTheme.typography.bodySmall, lineHeight = 15.sp)
+                                            }
+                                        }
+                                    }
+                                    Canvas(modifier = Modifier.matchParentSize()) {
+                                        val max = scroll.maxValue
+                                        if (max > 0 && max != Int.MAX_VALUE && size.height > 0f) {
+                                            val thumb = (size.height * size.height / (size.height + max)).coerceIn(minOf(12.dp.toPx(), size.height), size.height)
+                                            val y = (size.height - thumb) * scroll.value.toFloat() / max
+                                            val w = 4.dp.toPx()
+                                            drawRect(thumbColor.copy(alpha = 0.18f), Offset(size.width - w, 0f), Size(w, size.height))
+                                            drawRect(thumbColor, Offset(size.width - w, y), Size(w, thumb))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    customBlocks.forEachIndexed { index, info ->
+                        TextButton(onClick = { customInfoDialog = info }) {
+                            Text("0x35 · ${index + 1} · ${info.identifier.trimEnd(' ', '\u0000')}")
+                        }
+                    }
+
+                    Spacer(
+                        Modifier.height(20.dp)
+                    )
+
+                    Text(
+                        "Status: $status",
+                        style =
+                            MaterialTheme.typography.bodySmall
+                    )
+                }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+
+        stopAudio()
+
+        super.onDestroy()
+    }
+}
