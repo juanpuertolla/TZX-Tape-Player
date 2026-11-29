@@ -14,6 +14,7 @@ TZX Tape Player converts TZX tape images into audio that can be played directly 
 - 44,100 Hz, 16-bit mono PCM audio output.
 - Standard, turbo and custom tape loading formats.
 - Generalized Data Block (0x19) and CSW Recording (0x18) support.
+- Glue Block (0x5A) support for concatenated TZX files.
 - Continuous signal polarity and fractional sample timing.
 - Buffered audio generation without rendering the entire tape into memory.
 - Play, pause, stop, previous block and next block controls.
@@ -48,8 +49,13 @@ TZX Tape Player converts TZX tape images into audio that can be played directly 
 | `0x32` | Archive Info |
 | `0x33` | Hardware Type |
 | `0x35` | Custom Info |
+| `0x5A` | Glue Block |
 
-Kansas City Standard (`0x4B`) and Glue (`0x5A`) blocks are skipped rather than reproduced. Not every historical TZX extension is supported.
+All current TZX blocks relevant to ZX Spectrum tape playback are implemented, including the Glue Block (`0x5A`). Glue blocks are recognized and validated, retain their version information and physical block position, and generate no audio or additional pauses. Signal polarity and fractional sample timing are preserved.
+
+The only current defined block intentionally left without full implementation is **Kansas City Standard (`0x4B`)**. It is intended for other computer systems, such as MSX, and is outside the scope of this ZX Spectrum tape player. The parser skips it while preserving its physical block position; Kansas City audio is not generated.
+
+Obsolete historical blocks (`0x16`, `0x17`, `0x34` and `0x40`) are not supported.
 
 ## Compatibility and testing
 
@@ -65,10 +71,11 @@ The following results were obtained during development. They are not a guarantee
 | Basil — Generalized Data | WinZ80 | Passed |
 | Twister — Generalized Data | WinZ80 | Passed |
 | Twister — CSW | Development testing | Passed |
+| Glue Block — BASIC test tape | Android audio output / Spectaculator | Passed |
 
 WinZ80 tests use Gerton Lunter's registered emulator with **IntellIn disabled**. Some loaders fail in Spectaculator when using its audio input, despite successful playback on other test systems. Input processing may affect tape timing; the exact cause has not been established.
 
-Further real-hardware testing is planned.
+Further real-hardware testing is planned. CSW Z-RLE support is implemented but still awaits a dedicated playback test.
 
 ## How to use
 
