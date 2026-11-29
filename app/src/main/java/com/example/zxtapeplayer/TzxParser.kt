@@ -16,6 +16,8 @@ sealed class TzxBlock {
     // Bloque sin audio: conserva el índice físico del fichero.
     data class IgnoredBlock(val blockId: Int) : TzxBlock()
 
+    data class GlueBlock(val majorVersion: Int, val minorVersion: Int) : TzxBlock()
+
     data class StandardSpeedData(
         val pauseMs: Int,
         val data: ByteArray,
@@ -745,8 +747,11 @@ object TzxParser {
 
                 // 0x5A - GLUE BLOCK: 9 bytes de firma/versión.
                 0x5A -> {
-                    reader.skip(9)
-                    blocks.add(TzxBlock.IgnoredBlock(blockId))
+                    val glueSignature = reader.readBytes(7)
+                    if (!glueSignature.contentEquals(byteArrayOf(0x58, 0x54, 0x61, 0x70, 0x65, 0x21, 0x1A))) {
+                        throw TzxFormatException("Invalid Glue Block signature at $blockOffset")
+                    }
+                    blocks.add(TzxBlock.GlueBlock(reader.readU8(), reader.readU8()))
                 }
 
                 else -> {

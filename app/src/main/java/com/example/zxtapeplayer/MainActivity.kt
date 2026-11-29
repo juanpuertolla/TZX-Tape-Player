@@ -129,12 +129,12 @@ class MainActivity : ComponentActivity() {
         if (block is TzxBlock.StandardSpeedData) {
             val header = parseSpectrumHeader(block.data) ?: run {
                 val previous = tzx.blocks.getOrNull(index - 1)
-                    as? TzxBlock.StandardSpeedData
+                        as? TzxBlock.StandardSpeedData
                 val candidate = previous?.let { parseSpectrumHeader(it.data) }
                 candidate?.takeIf {
                     block.data.size == it.dataLength + 2 &&
-                        block.data.isNotEmpty() &&
-                        (block.data[0].toInt() and 0xFF) == 0xFF
+                            block.data.isNotEmpty() &&
+                            (block.data[0].toInt() and 0xFF) == 0xFF
                 }
             }
             if (header != null) {
@@ -172,6 +172,7 @@ class MainActivity : ComponentActivity() {
                     (block.entries.firstOrNull { it.type == 0 }?.text
                         ?: "Archive information (${block.entries.size} entries)")
             is TzxBlock.HardwareInfo -> "Hardware Type" to "Hardware (${block.entries.size} entries)"
+            is TzxBlock.GlueBlock -> "Glue Block" to "TZX ${block.majorVersion}.${block.minorVersion}"
             is TzxBlock.IgnoredBlock -> "TZX 0x${block.blockId.toString(16).uppercase()}" to "Ignored block"
             is TzxBlock.CustomInfo -> "Custom Info" to block.identifier.trimEnd(' ', '\u0000')
             is TzxBlock.SetSignalLevel -> "Set Signal Level" to "Signal level ${block.level}"
@@ -812,7 +813,7 @@ class MainActivity : ComponentActivity() {
                             is TzxBlock.CallSequence, is TzxBlock.ReturnFromSequence,
                             is TzxBlock.SelectBlock, is TzxBlock.ArchiveInfo,
                             is TzxBlock.TextDescription, is TzxBlock.CustomInfo,
-                            is TzxBlock.HardwareInfo, is TzxBlock.IgnoredBlock -> {
+                            is TzxBlock.HardwareInfo, is TzxBlock.GlueBlock, is TzxBlock.IgnoredBlock -> {
                                 // Metadatos: no modifican el generador ni emiten muestras.
                             }
 
@@ -1134,474 +1135,474 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
 
-                val filePicker =
-                    rememberLauncherForActivityResult(
-                        contract =
-                            ActivityResultContracts.OpenDocument()
-                    ) { uri ->
+                    val filePicker =
+                        rememberLauncherForActivityResult(
+                            contract =
+                                ActivityResultContracts.OpenDocument()
+                        ) { uri ->
 
-                        if (uri != null) {
+                            if (uri != null) {
 
-                            stopAudio()
-                            selectChoices.clear()
-                            pendingSelectIndices = emptyList()
-                            pendingSelectPosition = 0
-
-                            try {
-
-                                val bytes =
-                                    contentResolver
-                                        .openInputStream(uri)
-                                        ?.use {
-                                            it.readBytes()
-                                        }
-                                        ?: throw Exception(
-                                            "Could not open the file"
-                                        )
-
-                                val tzx =
-                                    TzxParser.parse(bytes)
-
-                                loadedTzx = tzx
-                                currentBlockIndex = 0
-
-                                val selectIndices = tzx.blocks.indices.filter {
-                                    tzx.blocks[it] is TzxBlock.SelectBlock
-                                }
-                                pendingSelectIndices = selectIndices
+                                stopAudio()
+                                selectChoices.clear()
+                                pendingSelectIndices = emptyList()
                                 pendingSelectPosition = 0
-                                // La duración se calcula después de elegir las rutas.
-                                if (selectIndices.isEmpty()) prepareProgress(tzx)
-                                else {
+
+                                try {
+
+                                    val bytes =
+                                        contentResolver
+                                            .openInputStream(uri)
+                                            ?.use {
+                                                it.readBytes()
+                                            }
+                                            ?: throw Exception(
+                                                "Could not open the file"
+                                            )
+
+                                    val tzx =
+                                        TzxParser.parse(bytes)
+
+                                    loadedTzx = tzx
+                                    currentBlockIndex = 0
+
+                                    val selectIndices = tzx.blocks.indices.filter {
+                                        tzx.blocks[it] is TzxBlock.SelectBlock
+                                    }
+                                    pendingSelectIndices = selectIndices
+                                    pendingSelectPosition = 0
+                                    // La duración se calcula después de elegir las rutas.
+                                    if (selectIndices.isEmpty()) prepareProgress(tzx)
+                                    else {
+                                        playbackOrder = IntArray(0)
+                                        blockSamples = LongArray(0)
+                                        blockStarts = LongArray(0)
+                                        totalSamples = 0L
+                                        resetProgress()
+                                    }
+
+                                    fileName = getFileName(uri)
+
+                                    status = if (selectIndices.isEmpty())
+                                        "TZX loaded successfully"
+                                    else "Select the tape options"
+
+                                } catch (e: Exception) {
+
+                                    loadedTzx = null
+                                    currentBlockIndex = 0
+                                    currentPlaybackIndex = 0
                                     playbackOrder = IntArray(0)
+                                    pendingSelectIndices = emptyList()
+                                    selectChoices.clear()
+
+                                    fileName =
+                                        "No file loaded"
+
+
                                     blockSamples = LongArray(0)
                                     blockStarts = LongArray(0)
                                     totalSamples = 0L
+
                                     resetProgress()
-                                }
 
-                                fileName = getFileName(uri)
-
-                                status = if (selectIndices.isEmpty())
-                                    "TZX loaded successfully"
-                                else "Select the tape options"
-
-                            } catch (e: Exception) {
-
-                                loadedTzx = null
-                                currentBlockIndex = 0
-                                currentPlaybackIndex = 0
-                                playbackOrder = IntArray(0)
-                                pendingSelectIndices = emptyList()
-                                selectChoices.clear()
-
-                                fileName =
-                                    "No file loaded"
-
-
-                                blockSamples = LongArray(0)
-                                blockStarts = LongArray(0)
-                                totalSamples = 0L
-
-                                resetProgress()
-
-                                status =
-                                    "Error: ${e.message}"
-                            }
-                        }
-                    }
-
-                customInfoDialog?.let { info ->
-                    var hex by remember(info) { mutableStateOf(false) }
-                    val content = remember(info, hex) {
-                        if (hex) info.data.joinToString(" ") { "%02X".format(it.toInt() and 255) }
-                        else normalizeTzxText(info.data.joinToString("") {
-                            val c = (it.toInt() and 255).toChar()
-                            if (c == '\n' || c == '\r' || c == '\t' || !c.isISOControl()) c.toString()
-                            else "·"
-                        })
-                    }
-                    AlertDialog(
-                        onDismissRequest = { customInfoDialog = null },
-                        title = { Text(info.identifier.trimEnd(' ', '\u0000')) },
-                        text = {
-                            Column {
-                                Text("${info.data.size} bytes")
-                                Row {
-                                    TextButton(onClick = { hex = false }) { Text("TEXT") }
-                                    TextButton(onClick = { hex = true }) { Text("HEX") }
-                                }
-                                androidx.compose.foundation.text.selection.SelectionContainer {
-                                    Text(content.ifEmpty { "(no data)" },
-                                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                                    status =
+                                        "Error: ${e.message}"
                                 }
                             }
-                        },
-                        confirmButton = { TextButton(onClick = { customInfoDialog = null }) { Text("CLOSE") } }
-                    )
-                }
-
-                // Diálogo TZX 0x31. Los mensajes temporizados no bloquean el audio.
-                messageText?.let { message ->
-                    AlertDialog(
-                        onDismissRequest = {
-                            if (!waitingForMessageConfirmation) clearMessage()
-                        },
-                        title = { Text("TZX tape message") },
-                        text = { Text(message) },
-                        confirmButton = {
-                            TextButton(onClick = { clearMessage() }) { Text("OK") }
                         }
-                    )
-                }
 
-                // Mostrar las opciones TZX 0x28 antes de calcular el recorrido.
-                val selectionIndex = pendingSelectIndices.getOrNull(pendingSelectPosition)
-                val selectionBlock = selectionIndex?.let { idx ->
-                    loadedTzx?.blocks?.getOrNull(idx) as? TzxBlock.SelectBlock
-                }
-                if (selectionIndex != null && selectionBlock != null) {
-                    AlertDialog(
-                        onDismissRequest = { /* Elección obligatoria */ },
-                        title = { Text("TZX selection · block ${selectionIndex + 1}") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                selectionBlock.options.forEachIndexed { optionIndex, option ->
-                                    TextButton(
-                                        onClick = {
-                                            selectChoices[selectionIndex] = optionIndex
-                                            if (pendingSelectPosition + 1 < pendingSelectIndices.size) {
-                                                pendingSelectPosition++
-                                            } else {
-                                                pendingSelectIndices = emptyList()
-                                                pendingSelectPosition = 0
-                                                try {
-                                                    loadedTzx?.let { prepareProgress(it) }
-                                                    status = "TZX loaded successfully"
-                                                } catch (e: Exception) {
-                                                    playbackOrder = IntArray(0)
-                                                    status = "Error: ${e.message}"
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(option.description.ifBlank { "Option ${optionIndex + 1}" })
+                    customInfoDialog?.let { info ->
+                        var hex by remember(info) { mutableStateOf(false) }
+                        val content = remember(info, hex) {
+                            if (hex) info.data.joinToString(" ") { "%02X".format(it.toInt() and 255) }
+                            else normalizeTzxText(info.data.joinToString("") {
+                                val c = (it.toInt() and 255).toChar()
+                                if (c == '\n' || c == '\r' || c == '\t' || !c.isISOControl()) c.toString()
+                                else "·"
+                            })
+                        }
+                        AlertDialog(
+                            onDismissRequest = { customInfoDialog = null },
+                            title = { Text(info.identifier.trimEnd(' ', '\u0000')) },
+                            text = {
+                                Column {
+                                    Text("${info.data.size} bytes")
+                                    Row {
+                                        TextButton(onClick = { hex = false }) { Text("TEXT") }
+                                        TextButton(onClick = { hex = true }) { Text("HEX") }
+                                    }
+                                    androidx.compose.foundation.text.selection.SelectionContainer {
+                                        Text(content.ifEmpty { "(no data)" },
+                                            modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                                     }
                                 }
+                            },
+                            confirmButton = { TextButton(onClick = { customInfoDialog = null }) { Text("CLOSE") } }
+                        )
+                    }
+
+                    // Diálogo TZX 0x31. Los mensajes temporizados no bloquean el audio.
+                    messageText?.let { message ->
+                        AlertDialog(
+                            onDismissRequest = {
+                                if (!waitingForMessageConfirmation) clearMessage()
+                            },
+                            title = { Text("TZX tape message") },
+                            text = { Text(message) },
+                            confirmButton = {
+                                TextButton(onClick = { clearMessage() }) { Text("OK") }
                             }
-                        },
-                        confirmButton = {}
-                    )
-                }
+                        )
+                    }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .verticalScroll(rememberScrollState())
-                        .padding(24.dp),
-                    horizontalAlignment =
-                        Alignment.CenterHorizontally,
-                    verticalArrangement =
-                        Arrangement.Center
-                ) {
+                    // Mostrar las opciones TZX 0x28 antes de calcular el recorrido.
+                    val selectionIndex = pendingSelectIndices.getOrNull(pendingSelectPosition)
+                    val selectionBlock = selectionIndex?.let { idx ->
+                        loadedTzx?.blocks?.getOrNull(idx) as? TzxBlock.SelectBlock
+                    }
+                    if (selectionIndex != null && selectionBlock != null) {
+                        AlertDialog(
+                            onDismissRequest = { /* Elección obligatoria */ },
+                            title = { Text("TZX selection · block ${selectionIndex + 1}") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    selectionBlock.options.forEachIndexed { optionIndex, option ->
+                                        TextButton(
+                                            onClick = {
+                                                selectChoices[selectionIndex] = optionIndex
+                                                if (pendingSelectPosition + 1 < pendingSelectIndices.size) {
+                                                    pendingSelectPosition++
+                                                } else {
+                                                    pendingSelectIndices = emptyList()
+                                                    pendingSelectPosition = 0
+                                                    try {
+                                                        loadedTzx?.let { prepareProgress(it) }
+                                                        status = "TZX loaded successfully"
+                                                    } catch (e: Exception) {
+                                                        playbackOrder = IntArray(0)
+                                                        status = "Error: ${e.message}"
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(option.description.ifBlank { "Option ${optionIndex + 1}" })
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {}
+                        )
+                    }
 
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                        horizontalAlignment =
+                            Alignment.CenterHorizontally,
+                        verticalArrangement =
+                            Arrangement.Center
+                    ) {
+
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "ZX TAPE PLAYER",
+                                modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
+                                style = MaterialTheme.typography.headlineMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { darkOverride = !dark },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                                    .size(40.dp)
+                                    .semantics { contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode" }
+                            ) {
+                                Text(if (dark) "☀" else "☾", fontSize = 23.sp)
+                            }
+                        }
+
+                        Spacer(
+                            Modifier.height(12.dp)
+                        )
+
                         Text(
-                            "ZX TAPE PLAYER",
-                            modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
-                            style = MaterialTheme.typography.headlineMedium,
+                            "PCM Mono · 44100 Hz · 16 bits",
+                            style =
+                                MaterialTheme.typography.bodySmall
+                        )
+
+                        Spacer(
+                            Modifier.height(20.dp)
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("Spectrum: ${if (mode48K) "48K" else "128K"}")
+                            Switch(
+                                checked = mode48K,
+                                onCheckedChange = { mode48K = it },
+                                enabled = !playing
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Button(
+                            onClick = {
+                                filePicker.launch(
+                                    arrayOf("*/*")
+                                )
+                            }
+                        ) {
+
+                            Text("OPEN TZX")
+                        }
+
+                        Spacer(
+                            Modifier.height(8.dp)
+                        )
+
+                        Text(
+                            fileName,
+                            style =
+                                MaterialTheme.typography.bodyMedium
+                        )
+
+                        Spacer(
+                            Modifier.height(20.dp)
+                        )
+
+                        // -----------------------------
+                        // PROGRESO TOTAL
+                        // -----------------------------
+
+                        Text(
+                            "TAPE PROGRESS",
+                            style =
+                                MaterialTheme.typography.labelMedium
+                        )
+
+                        Spacer(
+                            Modifier.height(6.dp)
+                        )
+
+                        LinearProgressIndicator(
+                            progress = { tapeProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(
+                            Modifier.height(6.dp)
+                        )
+
+                        Text(
+                            "${(tapeProgress * 100).toInt()} %",
+                            style =
+                                MaterialTheme.typography.bodySmall
+                        )
+
+                        Spacer(
+                            Modifier.height(16.dp)
+                        )
+
+                        // -----------------------------
+                        // PROGRESO DEL BLOQUE
+                        // -----------------------------
+
+                        val blockCount =
+                            loadedTzx?.blocks?.size ?: 0
+
+                        Text(
+                            "BLOCK $displayedBlock OF $blockCount",
+                            style =
+                                MaterialTheme.typography.labelMedium
+                        )
+
+                        Spacer(
+                            Modifier.height(6.dp)
+                        )
+
+                        LinearProgressIndicator(
+                            progress = { blockProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(
+                            Modifier.height(6.dp)
+                        )
+
+                        Text(
+                            "${(blockProgress * 100).toInt()} %",
+                            style =
+                                MaterialTheme.typography.bodySmall
+                        )
+
+                        Spacer(
+                            Modifier.height(16.dp)
+                        )
+
+                        // -----------------------------
+                        // TIEMPO
+                        // -----------------------------
+
+                        Text(
+                            "TIME: " +
+                                    "${formatTime(elapsedSamples)} / " +
+                                    formatTime(totalSamples),
+                            style =
+                                MaterialTheme.typography.bodyMedium
+                        )
+
+                        Spacer(
+                            Modifier.height(20.dp)
+                        )
+
+                        // -----------------------------
+                        // CONTROLES
+                        // -----------------------------
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { skipBlock(-1) },
+                                enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Text("⏮", style = MaterialTheme.typography.headlineMedium)
+                            }
+
+                            IconButton(
+                                onClick = { playTzx() },
+                                enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Text("▶", style = MaterialTheme.typography.headlineMedium)
+                            }
+
+                            IconButton(
+                                onClick = { pauseAudio() },
+                                enabled = playing && !paused,
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Text("⏸", style = MaterialTheme.typography.headlineMedium)
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    stopAudio()
+                                    status = "Stopped - Start of tape"
+                                },
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Text("■", style = MaterialTheme.typography.headlineMedium)
+                            }
+
+                            IconButton(
+                                onClick = { skipBlock(1) },
+                                enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Text("⏭", style = MaterialTheme.typography.headlineMedium)
+                            }
+                        }
+
+                        Text(
+                            describeBlock(displayedBlock - 1),
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        IconButton(
-                            onClick = { darkOverride = !dark },
-                            modifier = Modifier.align(Alignment.CenterEnd)
-                                .size(40.dp)
-                                .semantics { contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode" }
-                        ) {
-                            Text(if (dark) "☀" else "☾", fontSize = 23.sp)
+
+                        val archiveBlocks = remember(loadedTzx) {
+                            loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.ArchiveInfo>()
                         }
-                    }
-
-                    Spacer(
-                        Modifier.height(12.dp)
-                    )
-
-                    Text(
-                        "PCM Mono · 44100 Hz · 16 bits",
-                        style =
-                            MaterialTheme.typography.bodySmall
-                    )
-
-                    Spacer(
-                        Modifier.height(20.dp)
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("Spectrum: ${if (mode48K) "48K" else "128K"}")
-                        Switch(
-                            checked = mode48K,
-                            onCheckedChange = { mode48K = it },
-                            enabled = !playing
-                        )
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    Button(
-                        onClick = {
-                            filePicker.launch(
-                                arrayOf("*/*")
-                            )
+                        val hardwareBlocks = remember(loadedTzx) {
+                            loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.HardwareInfo>()
                         }
-                    ) {
-
-                        Text("OPEN TZX")
-                    }
-
-                    Spacer(
-                        Modifier.height(8.dp)
-                    )
-
-                    Text(
-                        fileName,
-                        style =
-                            MaterialTheme.typography.bodyMedium
-                    )
-
-                    Spacer(
-                        Modifier.height(20.dp)
-                    )
-
-                    // -----------------------------
-                    // PROGRESO TOTAL
-                    // -----------------------------
-
-                    Text(
-                        "TAPE PROGRESS",
-                        style =
-                            MaterialTheme.typography.labelMedium
-                    )
-
-                    Spacer(
-                        Modifier.height(6.dp)
-                    )
-
-                    LinearProgressIndicator(
-                        progress = { tapeProgress },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(
-                        Modifier.height(6.dp)
-                    )
-
-                    Text(
-                        "${(tapeProgress * 100).toInt()} %",
-                        style =
-                            MaterialTheme.typography.bodySmall
-                    )
-
-                    Spacer(
-                        Modifier.height(16.dp)
-                    )
-
-                    // -----------------------------
-                    // PROGRESO DEL BLOQUE
-                    // -----------------------------
-
-                    val blockCount =
-                        loadedTzx?.blocks?.size ?: 0
-
-                    Text(
-                        "BLOCK $displayedBlock OF $blockCount",
-                        style =
-                            MaterialTheme.typography.labelMedium
-                    )
-
-                    Spacer(
-                        Modifier.height(6.dp)
-                    )
-
-                    LinearProgressIndicator(
-                        progress = { blockProgress },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(
-                        Modifier.height(6.dp)
-                    )
-
-                    Text(
-                        "${(blockProgress * 100).toInt()} %",
-                        style =
-                            MaterialTheme.typography.bodySmall
-                    )
-
-                    Spacer(
-                        Modifier.height(16.dp)
-                    )
-
-                    // -----------------------------
-                    // TIEMPO
-                    // -----------------------------
-
-                    Text(
-                        "TIME: " +
-                                "${formatTime(elapsedSamples)} / " +
-                                formatTime(totalSamples),
-                        style =
-                            MaterialTheme.typography.bodyMedium
-                    )
-
-                    Spacer(
-                        Modifier.height(20.dp)
-                    )
-
-                    // -----------------------------
-                    // CONTROLES
-                    // -----------------------------
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { skipBlock(-1) },
-                            enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Text("⏮", style = MaterialTheme.typography.headlineMedium)
+                        val customBlocks = remember(loadedTzx) {
+                            loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.CustomInfo>()
                         }
-
-                        IconButton(
-                            onClick = { playTzx() },
-                            enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Text("▶", style = MaterialTheme.typography.headlineMedium)
-                        }
-
-                        IconButton(
-                            onClick = { pauseAudio() },
-                            enabled = playing && !paused,
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Text("⏸", style = MaterialTheme.typography.headlineMedium)
-                        }
-
-                        IconButton(
-                            onClick = {
-                                stopAudio()
-                                status = "Stopped - Start of tape"
-                            },
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Text("■", style = MaterialTheme.typography.headlineMedium)
-                        }
-
-                        IconButton(
-                            onClick = { skipBlock(1) },
-                            enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Text("⏭", style = MaterialTheme.typography.headlineMedium)
-                        }
-                    }
-
-                    Text(
-                        describeBlock(displayedBlock - 1),
-                        modifier = Modifier.fillMaxWidth(),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    val archiveBlocks = remember(loadedTzx) {
-                        loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.ArchiveInfo>()
-                    }
-                    val hardwareBlocks = remember(loadedTzx) {
-                        loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.HardwareInfo>()
-                    }
-                    val customBlocks = remember(loadedTzx) {
-                        loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.CustomInfo>()
-                    }
-                    if (archiveBlocks.isNotEmpty() || hardwareBlocks.isNotEmpty()) {
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                Text("Game Info", style = MaterialTheme.typography.titleSmall)
-                                val scroll = key(loadedTzx) { rememberScrollState() }
-                                val thumbColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
-                                    Column(modifier = Modifier.fillMaxWidth().padding(end = 12.dp).verticalScroll(scroll),
-                                        verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                                        archiveBlocks.forEachIndexed { index, archive ->
-                                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
-                                            archive.entries.forEach { entry ->
-                                                val label = when (entry.type) {
-                                                    0 -> "Title"
-                                                    1 -> "Publisher"
-                                                    2 -> "Author"
-                                                    3 -> "Year"
-                                                    4 -> "Language"
-                                                    5 -> "Type"
-                                                    6 -> "Price"
-                                                    7 -> "Protection / loader"
-                                                    8 -> "Origin"
-                                                    255 -> "Comments"
-                                                    else -> "Type 0x%02X".format(entry.type)
+                        if (archiveBlocks.isNotEmpty() || hardwareBlocks.isNotEmpty()) {
+                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                    Text("Game Info", style = MaterialTheme.typography.titleSmall)
+                                    val scroll = key(loadedTzx) { rememberScrollState() }
+                                    val thumbColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Box(modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
+                                        Column(modifier = Modifier.fillMaxWidth().padding(end = 12.dp).verticalScroll(scroll),
+                                            verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                            archiveBlocks.forEachIndexed { index, archive ->
+                                                if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
+                                                archive.entries.forEach { entry ->
+                                                    val label = when (entry.type) {
+                                                        0 -> "Title"
+                                                        1 -> "Publisher"
+                                                        2 -> "Author"
+                                                        3 -> "Year"
+                                                        4 -> "Language"
+                                                        5 -> "Type"
+                                                        6 -> "Price"
+                                                        7 -> "Protection / loader"
+                                                        8 -> "Origin"
+                                                        255 -> "Comments"
+                                                        else -> "Type 0x%02X".format(entry.type)
+                                                    }
+                                                    Text("$label: ${entry.text}", style = MaterialTheme.typography.bodySmall,
+                                                        lineHeight = 15.sp)
                                                 }
-                                                Text("$label: ${entry.text}", style = MaterialTheme.typography.bodySmall,
-                                                    lineHeight = 15.sp)
+                                            }
+                                            hardwareBlocks.forEachIndexed { index, hardware ->
+                                                if (archiveBlocks.isNotEmpty() || index > 0) {
+                                                    HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
+                                                }
+                                                Text("Hardware", style = MaterialTheme.typography.labelMedium)
+                                                hardware.entries.forEach { entry ->
+                                                    Text("${entry.category}: ${entry.device} - ${entry.status}",
+                                                        style = MaterialTheme.typography.bodySmall, lineHeight = 15.sp)
+                                                }
                                             }
                                         }
-                                        hardwareBlocks.forEachIndexed { index, hardware ->
-                                            if (archiveBlocks.isNotEmpty() || index > 0) {
-                                                HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
+                                        Canvas(modifier = Modifier.matchParentSize()) {
+                                            val max = scroll.maxValue
+                                            if (max > 0 && max != Int.MAX_VALUE && size.height > 0f) {
+                                                val thumb = (size.height * size.height / (size.height + max)).coerceIn(minOf(12.dp.toPx(), size.height), size.height)
+                                                val y = (size.height - thumb) * scroll.value.toFloat() / max
+                                                val w = 4.dp.toPx()
+                                                drawRect(thumbColor.copy(alpha = 0.18f), Offset(size.width - w, 0f), Size(w, size.height))
+                                                drawRect(thumbColor, Offset(size.width - w, y), Size(w, thumb))
                                             }
-                                            Text("Hardware", style = MaterialTheme.typography.labelMedium)
-                                            hardware.entries.forEach { entry ->
-                                                Text("${entry.category}: ${entry.device} - ${entry.status}",
-                                                    style = MaterialTheme.typography.bodySmall, lineHeight = 15.sp)
-                                            }
-                                        }
-                                    }
-                                    Canvas(modifier = Modifier.matchParentSize()) {
-                                        val max = scroll.maxValue
-                                        if (max > 0 && max != Int.MAX_VALUE && size.height > 0f) {
-                                            val thumb = (size.height * size.height / (size.height + max)).coerceIn(minOf(12.dp.toPx(), size.height), size.height)
-                                            val y = (size.height - thumb) * scroll.value.toFloat() / max
-                                            val w = 4.dp.toPx()
-                                            drawRect(thumbColor.copy(alpha = 0.18f), Offset(size.width - w, 0f), Size(w, size.height))
-                                            drawRect(thumbColor, Offset(size.width - w, y), Size(w, thumb))
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    customBlocks.forEachIndexed { index, info ->
-                        TextButton(onClick = { customInfoDialog = info }) {
-                            Text("0x35 · ${index + 1} · ${info.identifier.trimEnd(' ', '\u0000')}")
+                        customBlocks.forEachIndexed { index, info ->
+                            TextButton(onClick = { customInfoDialog = info }) {
+                                Text("0x35 · ${index + 1} · ${info.identifier.trimEnd(' ', '\u0000')}")
+                            }
                         }
+
+                        Spacer(
+                            Modifier.height(20.dp)
+                        )
+
+                        Text(
+                            "Status: $status",
+                            style =
+                                MaterialTheme.typography.bodySmall
+                        )
                     }
-
-                    Spacer(
-                        Modifier.height(20.dp)
-                    )
-
-                    Text(
-                        "Status: $status",
-                        style =
-                            MaterialTheme.typography.bodySmall
-                    )
-                }
                 }
             }
         }

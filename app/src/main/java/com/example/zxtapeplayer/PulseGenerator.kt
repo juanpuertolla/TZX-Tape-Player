@@ -127,7 +127,7 @@ class PulseGenerator(
                 is TzxBlock.SelectBlock, is TzxBlock.StopTape48K,
                 is TzxBlock.MessageBlock, is TzxBlock.ArchiveInfo,
                 is TzxBlock.TextDescription, is TzxBlock.CustomInfo,
-                is TzxBlock.HardwareInfo, is TzxBlock.IgnoredBlock -> 0L
+                is TzxBlock.HardwareInfo, is TzxBlock.GlueBlock, is TzxBlock.IgnoredBlock -> 0L
 
                 is TzxBlock.Pause -> {
 
