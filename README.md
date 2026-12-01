@@ -130,7 +130,7 @@ Release signing requires your own signing configuration and private key. Never c
 
 ## Project status
 
-Current release candidate: **v1.0.0-rc1**.
+Current release candidate: **v1.0.0-rc2**.
 
 This project prioritizes faithful tape reproduction over emulator-specific workarounds. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, device or emulator, and the observed behavior.
 
