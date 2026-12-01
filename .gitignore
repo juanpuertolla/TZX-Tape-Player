@@ -28,6 +28,7 @@ captures/
 .cxx/
 *.apk
 *.aab
+/app/release/
 
 # Operating system
 .DS_Store

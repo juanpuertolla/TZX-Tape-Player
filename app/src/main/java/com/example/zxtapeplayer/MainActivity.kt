@@ -1,5 +1,7 @@
 package com.example.zxtapeplayer
 
+import android.content.Intent
+import android.widget.Toast
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -1120,6 +1122,110 @@ class MainActivity : ComponentActivity() {
     // INTERFAZ
     // -----------------------------------------
 
+    private fun openHelpLink(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            Toast.makeText(this, "No browser available", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Composable
+    private fun HelpDialog(onClose: () -> Unit) {
+        var tab by remember { mutableIntStateOf(0) }
+        val tabs = listOf("README", "About", "GitHub")
+        val repository = "https://github.com/juanpuertolla/TZX-Tape-Player"
+        val version = remember {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "Unknown"
+        }
+        val readme = remember {
+            runCatching {
+                assets.open("README.md").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }.getOrElse { "README.md could not be loaded." }
+        }
+        AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text("Help") },
+            text = {
+                Column {
+                    TabRow(selectedTabIndex = tab) {
+                        tabs.forEachIndexed { index, label ->
+                            Tab(selected = tab == index, onClick = { tab = index },
+                                text = { Text(label, maxLines = 1, fontSize = 12.sp) })
+                        }
+                    }
+                    key(tab) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                                .verticalScroll(rememberScrollState()).padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (tab) {
+                                0 -> ReadmeContent(readme)
+                                1 -> {
+                                    Text("TZX Tape Player", style = MaterialTheme.typography.titleLarge)
+                                    Text("Version $version")
+                                    Text("An Android TZX tape player designed for real ZX Spectrum computers.")
+                                    Text("Project: juanpuertolla")
+                                    Text("Kotlin · Jetpack Compose")
+                                    Text("PCM Mono · 44100 Hz · 16 bits")
+                                    Text("Thanks to the authors of the TZX specification, Gerton Lunter for WinZ80, and the ZX Spectrum preservation community.")
+                                }
+                                2 -> {
+                                    TextButton(onClick = { openHelpLink(repository) }) { Text("Project repository") }
+                                    TextButton(onClick = { openHelpLink("$repository/releases") }) { Text("Latest releases") }
+                                    TextButton(onClick = { openHelpLink("$repository/issues") }) { Text("Report an issue") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onClose) { Text("CLOSE") } }
+        )
+    }
+
+    // Lightweight rendering for the Markdown used in the bundled README.
+    @Composable
+    private fun ReadmeContent(markdown: String) {
+        val lines = remember(markdown) { markdown.lines() }
+        var inCode = false
+        for (raw in lines) {
+            val line = raw.trim()
+            if (line.startsWith("```")) {
+                inCode = !inCode
+                continue
+            }
+            if (line.isBlank() || line.startsWith("![")) continue
+            if (inCode) {
+                Text(raw, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall)
+                continue
+            }
+            val plain = line.replace("**", "").replace("`", "")
+            when {
+                line.startsWith("# ") -> Text(plain.removePrefix("# "), style = MaterialTheme.typography.titleLarge)
+                line.startsWith("## ") -> Text(plain.removePrefix("## "), style = MaterialTheme.typography.titleMedium)
+                line.startsWith("|") -> {
+                    val cells = plain.trim('|').split('|').map { it.trim() }
+                    if (!cells.all { cell -> cell.all { it == '-' || it == ':' || it == ' ' } }) {
+                        Text(cells.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                else -> {
+                    val linkPattern = Regex("\\[([^\\]]+)\\]\\((https?://[^)]+)\\)")
+                    val readable = linkPattern.replace(plain) { it.groupValues[1] }
+                    Text(if (readable.startsWith("- ")) "• " + readable.drop(2) else readable,
+                        style = MaterialTheme.typography.bodyMedium)
+                    linkPattern.findAll(plain).forEach { match ->
+                        val url = match.groupValues[2]
+                        TextButton(onClick = { openHelpLink(url) }) { Text(match.groupValues[1]) }
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCreate(
         savedInstanceState: Bundle?
     ) {
@@ -1134,6 +1240,9 @@ class MainActivity : ComponentActivity() {
 
             MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+
+                    var showHelp by remember { mutableStateOf(false) }
+                    if (showHelp) HelpDialog(onClose = { showHelp = false })
 
                     val filePicker =
                         rememberLauncherForActivityResult(
@@ -1310,6 +1419,14 @@ class MainActivity : ComponentActivity() {
                     ) {
 
                         Box(modifier = Modifier.fillMaxWidth()) {
+                            IconButton(
+                                onClick = { showHelp = true },
+                                modifier = Modifier.align(Alignment.CenterStart)
+                                    .size(40.dp)
+                                    .semantics { contentDescription = "Help" }
+                            ) {
+                                Text("?", fontSize = 23.sp)
+                            }
                             Text(
                                 "ZX TAPE PLAYER",
                                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
