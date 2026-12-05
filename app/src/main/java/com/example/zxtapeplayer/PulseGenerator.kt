@@ -9,6 +9,45 @@ class PulseGenerator(
     companion object {
 
         const val CHUNK_SIZE = 4096
+        // Effective playback only: close the last data pulse before STOP or EOF.
+        // Inspect the expanded playback order, not the physical file order.
+        fun effectivePlaybackBlock(blocks: List<TzxBlock>, order: IntArray, step: Int): TzxBlock {
+            val block = blocks[order[step]]
+            val needsPause = when (block) {
+                is TzxBlock.StandardSpeedData -> block.pauseMs == 0 && block.data.isNotEmpty()
+                is TzxBlock.TurboSpeedData -> block.pauseMs == 0 && block.data.isNotEmpty()
+                is TzxBlock.PureData -> block.pauseMs == 0 && block.data.isNotEmpty()
+                is TzxBlock.GeneralizedData -> block.pauseMs == 0 && block.dataSymbolCount > 0
+                else -> false
+            }
+            if (!needsPause) return block
+            var next = step + 1
+            while (next < order.size) {
+                when (val following = blocks[order[next]]) {
+                    is TzxBlock.GroupStart, is TzxBlock.GroupEnd,
+                    is TzxBlock.LoopStart, is TzxBlock.LoopEnd,
+                    is TzxBlock.JumpToBlock, is TzxBlock.CallSequence,
+                    is TzxBlock.ReturnFromSequence, is TzxBlock.SelectBlock,
+                    is TzxBlock.ArchiveInfo, is TzxBlock.TextDescription,
+                    is TzxBlock.CustomInfo, is TzxBlock.HardwareInfo,
+                    is TzxBlock.GlueBlock, is TzxBlock.IgnoredBlock,
+                    is TzxBlock.MessageBlock -> next++
+                    is TzxBlock.Pause -> {
+                        if (following.durationMs != 0) return block
+                        break
+                    }
+                    else -> return block
+                }
+            }
+            return when (block) {
+                is TzxBlock.StandardSpeedData -> block.copy(pauseMs = 1)
+                is TzxBlock.TurboSpeedData -> block.copy(pauseMs = 1)
+                is TzxBlock.PureData -> block.copy(pauseMs = 1)
+                is TzxBlock.GeneralizedData -> block.copy(pauseMs = 1)
+                else -> block
+            }
+        }
+
         private const val AMPLITUDE = 12000
 
         // -----------------------------------------

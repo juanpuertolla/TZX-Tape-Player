@@ -330,7 +330,7 @@ class MainActivity : ComponentActivity() {
             val blockIndex = playbackOrder[step]
             val samples = try {
                 PulseGenerator.calculateBlockSamples(
-                    tzx.blocks[blockIndex], sampleRate = sampleRate
+                    PulseGenerator.effectivePlaybackBlock(tzx.blocks, playbackOrder, step), sampleRate = sampleRate
                 )
             } catch (e: IllegalArgumentException) {
                 throw TzxFormatException("Invalid TZX block #${blockIndex + 1}: ${e.message ?: "Invalid parameters"}")
@@ -957,7 +957,7 @@ class MainActivity : ComponentActivity() {
                         if (!isSessionActive(id)) break
 
                         val sourceIndex = playbackOrder[index]
-                        val block = tzx.blocks[sourceIndex]
+                        val block = PulseGenerator.effectivePlaybackBlock(tzx.blocks, playbackOrder, index)
 
                         runOnUiThread {
 

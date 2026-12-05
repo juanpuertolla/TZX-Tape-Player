@@ -3,7 +3,7 @@
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Language](https://img.shields.io/badge/language-Kotlin-purple)
 ![Audio](https://img.shields.io/badge/audio-44.1%20kHz%20PCM-blue)
-![Version](https://img.shields.io/badge/version-1.0.0-green)
+![Version](https://img.shields.io/badge/version-1.0.1-green)
 
 **An Android TZX tape player designed for real ZX Spectrum computers.**
 
@@ -40,6 +40,7 @@ When a tape contains a stop instruction, resume playback when the computer is re
 - Background tape preparation, audio focus and audio disconnection handling.
 - Light and dark themes.
 - Integrated offline help, README, About and GitHub links.
+- Automatic end-of-data pulse termination before zero-duration tape stops and at the end of the tape.
 
 ## TZX block support
 
@@ -100,7 +101,26 @@ The following games have been reported to load successfully on the real ZX Spect
 These results apply to the tested tape images and devices and do not guarantee compatibility with every tape image or Android device.
 
 CSW Z-RLE support is implemented but still awaits a dedicated playback test.
+## End-of-data signal termination
 
+Starting with version 1.0.1, the player automatically applies a 1 ms effective pause to data blocks with no internal pause when they are followed by a zero-duration tape stop (0x20) or the end of the tape.
+
+This correction applies to:
+
+- Standard Speed Data (0x10).
+- Turbo Speed Data (0x11).
+- Pure Data (0x14).
+- Generalized Data (0x19).
+
+The additional millisecond provides the final signal transition required to complete the last data pulse correctly, preventing tape loading errors and unexpected resets.
+
+The player examines the expanded playback sequence, taking intervening informational blocks into account.
+
+Existing pauses, continuous data sequences and pilot blocks remain unchanged. The additional samples are included in playback duration and progress calculations.
+
+The original TZX file is never modified.
+
+This correction has been successfully validated on real ZX Spectrum 48K+ hardware.
 ## Audio DSP
 
 The default **48K Boost** preset uses +5 dB preamp, Q = 2.5, +8 dB at 63, 125 and 250 Hz, and 0 dB at all remaining bands (500 Hz to 16 kHz). The soft peak limiter and digital silence preservation are disabled by default.
@@ -154,7 +174,7 @@ Release signing requires your own signing configuration and private key. Never c
 
 ## Project status
 
-Current stable release: **v1.0.0**.
+Current stable release: **v1.0.1**.
 
 This project prioritizes faithful tape reproduction on real ZX Spectrum hardware. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, Android device and Spectrum model, and the observed behavior.
 

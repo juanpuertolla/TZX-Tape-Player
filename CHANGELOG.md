@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.0.1
+
+### Fixed
+
+- Fix missing end-of-data signal transitions before zero-duration tape stops (0x20) and at the end of the tape.
+- Prevent tape loading errors and unexpected Spectrum resets caused by incomplete final pulse termination.
+- Automatically apply a 1 ms effective pause to affected Standard Speed Data (0x10), Turbo Speed Data (0x11), Pure Data (0x14) and Generalized Data (0x19) blocks.
+- Account for intervening informational blocks using the expanded playback sequence.
+- Include additional termination samples in playback duration and progress calculations.
+
+### Compatibility
+
+- Preserve existing block pauses and continuous data sequences.
+- Preserve pilot tones, pulse generation algorithms and fractional sample timing.
+- Preserve zero-duration stop and resume behaviour.
+- Leave original TZX files unchanged.
+- Retain the existing DSP implementation and 44.1 kHz, 16-bit mono PCM output.
+- Successfully validated on real ZX Spectrum 48K+ hardware, including previously failing tape images.
+
+### Release
+
+- Update project and bundled documentation.
+- Set versionName to 1.0.1 and versionCode to 4.
+
 ## v1.0.0
 
 ### Added
