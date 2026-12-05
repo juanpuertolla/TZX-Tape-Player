@@ -3,11 +3,24 @@
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Language](https://img.shields.io/badge/language-Kotlin-purple)
 ![Audio](https://img.shields.io/badge/audio-44.1%20kHz%20PCM-blue)
-![Version](https://img.shields.io/badge/version-1.0.0--rc1-orange)
+![Version](https://img.shields.io/badge/version-1.0.0-green)
 
 **An Android TZX tape player designed for real ZX Spectrum computers.**
 
 TZX Tape Player converts TZX tape images into audio that can be played directly from an Android device. Its main goal is accurate tape signal reproduction, including complex custom loaders, while following the TZX format specification.
+
+## How to use
+
+1. Open a TZX file in the application.
+2. Select the appropriate 48K or 128K mode.
+3. Disable all native audio processing on the Android device, including system equalization, sound enhancement, surround effects and volume normalization.
+4. Connect the Android device's headphone output to the Spectrum's EAR input using a 3.5 mm stereo (TRS) audio cable and a stereo-to-mono adapter at the Spectrum end only. Keep the connection at the Android device end stereo. Use an adapter suitable for combining stereo audio outputs.
+5. With the cable connected to the Spectrum (not headphones), set the headphone output volume to maximum.
+6. Select the **48K Boost** preset in the Audio DSP menu (enabled by default).
+7. Prepare the Spectrum to load the tape (for example, `LOAD ""` in 48K BASIC).
+8. Press Play in the application.
+
+When a tape contains a stop instruction, resume playback when the computer is ready. If loading fails, use the Audio DSP menu to adjust the signal.
 
 ## Features
 
@@ -21,7 +34,10 @@ TZX Tape Player converts TZX tape images into audio that can be played directly 
 - Tape and block progress indicators.
 - 48K and 128K playback modes.
 - Tape stop and resume handling.
-- Game information, hardware information and custom information display.
+- Game information and hardware information display. Custom information blocks are parsed without a Decode Info button on the main screen.
+- Device-independent nine-band DSP equalizer, adjustable preamp and filter Q.
+- Optional independent DSP profile for Generalized Data (0x19), soft peak limiter, digital silence preservation and signal monitoring.
+- Background tape preparation, audio focus and audio disconnection handling.
 - Light and dark themes.
 - Integrated offline help, README, About and GitHub links.
 
@@ -60,34 +76,41 @@ Obsolete historical blocks (`0x16`, `0x17`, `0x34` and `0x40`) are not supported
 
 ## Compatibility and testing
 
-The following results were obtained during development. They are not a guarantee of compatibility with every tape image or device.
+The optimized 48K Boost preset has been successfully tested on a real **ZX Spectrum 48K+** using the following Android devices:
 
-| Game / loader                    | Test environment                     | Result |
-|----------------------------------|--------------------------------------|--------|
-| Pac-Mania — Standard             | ZX Spectrum +2                       | Passed |
-| Cobra — Alkatraz                 | ZX Spectrum +2                       | Passed |
-| Afterburner — Speedlock v7       | ZX Spectrum +2                       | Passed |
-| Knight Lore — Speedlock v1       | ZX Spectrum +2 / WinZ80              | Passed |
-| Alien Highway — Generalized Data | WinZ80                               | Passed |
-| Basil — Generalized Data         | WinZ80                               | Passed |
-| Twister — Generalized Data       | WinZ80                               | Passed |
-| Twister — CSW                    | Development testing                  | Passed |
-| Glue Block — BASIC test tape     | Android audio output / Spectaculator | Passed |
+| Device                             | Result |
+|------------------------------------|--------|
+| Samsung Galaxy S4 (LineageOS 18.0) | Passed |
+| Samsung Galaxy S7 (Android 8.0)    | Passed |
+| Samsung Galaxy A15 (Android 17)    | Passed |
 
-WinZ80 tests use Gerton Lunter's registered emulator with **IntellIn disabled**. Some loaders fail in Spectaculator when using its audio input, despite successful playback on other test systems. Input processing may affect tape timing; the exact cause has not been established.
+The following games have been reported to load successfully on the real ZX Spectrum 48K+:
 
-Further real-hardware testing is planned. CSW Z-RLE support is implemented but still awaits a dedicated playback test.
+| Game                    | Loader / TZX block type    | Result |
+|-------------------------|----------------------------|--------|
+| Pac-Mania               | Standard Speed Data (0x10) | Passed |
+| Cobra                   | Alkatraz                   | Passed |
+| Afterburner             | Speedlock v7               | Passed |
+| Knight Lore             | Speedlock v1               | Passed |
+| Three Weeks in Paradise | Custom turbo loader        | Passed |
+| Alien Highway           | Generalized Data (0x19)    | Passed |
+| Basil                   | Generalized Data (0x19)    | Passed |
+| Twister                 | Generalized Data (0x19)    | Passed |
 
-## How to use
+These results apply to the tested tape images and devices and do not guarantee compatibility with every tape image or Android device.
 
-1. Open a TZX file in the application.
-2. Select the appropriate 48K or 128K mode.
-3. Connect the Android device's compatible audio output to the Spectrum's tape input using a suitable cable, following the equipment documentation.
-4. Prepare the Spectrum to load the tape (for example, `LOAD ""` in 48K BASIC).
-5. Press Play in the application.
-6. Adjust the audio volume if loading fails. Disable audio effects or equalization where possible.
+CSW Z-RLE support is implemented but still awaits a dedicated playback test.
 
-When a tape contains a stop instruction, resume playback when the computer is ready.
+## Audio DSP
+
+The default **48K Boost** preset uses +5 dB preamp, Q = 2.5, +8 dB at 63, 125 and 250 Hz, and 0 dB at all remaining bands (500 Hz to 16 kHz). The soft peak limiter and digital silence preservation are disabled by default.
+
+- Off: disables the equalizer bands; preamp and other DSP options remain independent.
+- 48K Boost: restores the optimized preset.
+- Custom: manually adjust nine bands, preamp and Q.
+- Independent DSP for 0x19: optionally use a separate profile for Generalized Data blocks. Disabled by default.
+
+DSP processing does not resample the signal or change the number of generated samples. Filter response and analog output can still affect detected pulse edges. Signal monitoring reports peak level and samples exceeding full scale before limiting.
 
 ## Build from source
 
@@ -118,11 +141,12 @@ Release signing requires your own signing configuration and private key. Never c
 
 ## Project architecture
 
-| Component           | Responsibility                                    |
-|---------------------|---------------------------------------------------|
-| `TzxParser.kt`      | TZX file parsing and block interpretation         |
-| `PulseGenerator.kt` | Tape signal generation and PCM timing             |
-| `MainActivity.kt`   | Playback control, audio output and user interface |
+| Component           | Responsibility                                         |
+|---------------------|--------------------------------------------------------|
+| `TzxParser.kt`      | TZX file parsing and block interpretation              |
+| `PulseGenerator.kt` | Tape signal generation and PCM timing                  |
+| `AudioDsp.kt`       | PCM equalization, gain, limiting and signal monitoring |
+| `MainActivity.kt`   | Playback control, audio output and user interface      |
 
 ## Format reference
 
@@ -130,12 +154,12 @@ Release signing requires your own signing configuration and private key. Never c
 
 ## Project status
 
-Current release candidate: **v1.0.0-rc2**.
+Current stable release: **v1.0.0**.
 
-This project prioritizes faithful tape reproduction over emulator-specific workarounds. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, device or emulator, and the observed behavior.
+This project prioritizes faithful tape reproduction on real ZX Spectrum hardware. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, Android device and Spectrum model, and the observed behavior.
 
 ## Acknowledgements
 
-Thanks to the authors of the TZX specification, Gerton Lunter for WinZ80, and the ZX Spectrum preservation community.
+Thanks to the authors of the TZX specification and the ZX Spectrum preservation community.
 
 ZX Spectrum and game names belong to their respective owners. This project is not affiliated with the original hardware or software publishers.

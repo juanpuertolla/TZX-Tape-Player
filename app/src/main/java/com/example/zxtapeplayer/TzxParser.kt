@@ -4,7 +4,14 @@ import java.nio.charset.StandardCharsets
 import java.io.ByteArrayInputStream
 import java.util.zip.InflaterInputStream
 
-class TzxFormatException(message: String) : Exception(message)
+open class TzxFormatException(message: String) : Exception(message)
+
+class UnsupportedTzxBlockException(
+    val blockId: Int, val blockNumber: Int, val blockOffset: Int, description: String
+) : TzxFormatException(
+    "Block #$blockNumber (0x${blockId.toString(16).uppercase().padStart(2, '0')}) - $description " +
+            "is not supported (file offset $blockOffset). Please choose another TZX file."
+)
 
 data class TzxFile(
     val majorVersion: Int,
@@ -340,6 +347,14 @@ object TzxParser {
                     val usedBitsLastByte = reader.readU8()
                     val pauseMs = reader.readU16()
                     val dataLength = reader.readU24()
+                    if (usedBitsLastByte !in 1..8) {
+                        throw TzxFormatException("Invalid last-byte bit count in 0x11 at $blockOffset")
+                    }
+                    if (pilotPulseLength <= 0 || syncFirstPulseLength <= 0 ||
+                        syncSecondPulseLength <= 0 || zeroBitPulseLength <= 0 ||
+                        oneBitPulseLength <= 0) {
+                        throw TzxFormatException("Invalid pulse duration in 0x11 at $blockOffset")
+                    }
                     val data = reader.readBytes(dataLength)
 
                     blocks.add(
@@ -361,6 +376,9 @@ object TzxParser {
                 0x12 -> {
                     val pulseLength = reader.readU16()
                     val pulseCount = reader.readU16()
+                    if (pulseLength <= 0) {
+                        throw TzxFormatException("Invalid pure tone pulse in 0x12 at $blockOffset")
+                    }
                     blocks.add(
                         TzxBlock.PureTone(
                             pulseLength = pulseLength,
@@ -759,10 +777,15 @@ object TzxParser {
                     // en archivos TZX 1.20 o posteriores de la misma versión mayor.
                     // No se presupone el formato DWORD para IDs históricos/reservados.
                     if (majorVersion != 1 || minorVersion < 20 || blockId < 0x5B) {
-                        throw TzxFormatException(
-                            "Unsupported TZX block: " +
-                                    "0x${blockId.toString(16).uppercase()} " +
-                                    "at offset $blockOffset"
+                        throw UnsupportedTzxBlockException(
+                            blockId, blocks.size + 1, blockOffset,
+                            when (blockId) {
+                                0x16 -> "C64 ROM Type Data"
+                                0x17 -> "C64 Turbo Tape Data"
+                                0x34 -> "Emulation Info"
+                                0x40 -> "Snapshot"
+                                else -> "Unknown or unsupported block type"
+                            }
                         )
                     }
                     val length = reader.readU32()

@@ -13,6 +13,8 @@
         android:theme="@style/Theme.ZXTapePlayer">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:screenOrientation="portrait"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.ZXTapePlayer.Starting"

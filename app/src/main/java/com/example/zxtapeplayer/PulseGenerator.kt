@@ -95,7 +95,7 @@ class PulseGenerator(
                         total += block.pilotSymbols[symbolIndex].pulseLengths.sumOf { it.toLong() } * repetitions
                     }
                     for (i in 0 until block.dataSymbolCount) {
-                        val symbol = generalizedDataIndex(block.packedData, block.dataBitsPerSymbol, i)
+                        val symbol = decodeGeneralizedSymbolIndex(block.packedData, block.dataBitsPerSymbol, i)
                         total += block.dataSymbols[symbol].pulseLengths.sumOf { it.toLong() }
                     }
                     (total.toDouble() * sampleRate / cpuClock).toLong() +
@@ -137,7 +137,7 @@ class PulseGenerator(
             }
         }
 
-        private fun generalizedDataIndex(bytes: ByteArray, bits: Int, position: Int): Int {
+        private fun decodeGeneralizedSymbolIndex(bytes: ByteArray, bits: Int, position: Int): Int {
             if (bits == 0) return 0
             var result = 0
             val offset = position.toLong() * bits
@@ -325,7 +325,7 @@ class PulseGenerator(
             return symbol
         }
         if (generalizedDataIndex < block.dataSymbolCount) {
-            val symbolIndex = generalizedDataIndex(block.packedData, block.dataBitsPerSymbol, generalizedDataIndex)
+            val symbolIndex = decodeGeneralizedSymbolIndex(block.packedData, block.dataBitsPerSymbol, generalizedDataIndex)
             generalizedDataIndex++
             return block.dataSymbols[symbolIndex]
         }

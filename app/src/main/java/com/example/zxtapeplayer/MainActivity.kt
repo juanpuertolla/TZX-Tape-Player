@@ -1,6 +1,13 @@
 package com.example.zxtapeplayer
 
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.media.AudioFocusRequest
+import android.os.Build
+import java.util.concurrent.Executors
 import android.widget.Toast
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -32,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -58,6 +66,16 @@ class MainActivity : ComponentActivity() {
 
     // Modo de máquina para el bloque condicional 0x2A.
     private var mode48K by mutableStateOf(true)
+    private fun default48KProfile() = DspProfile(
+        "48K Boost", 5, listOf(8,8,8,0,0,0,0,0,0), 2.5,
+        limiter = false, silence = false
+    )
+
+    private var generalDsp by mutableStateOf(default48KProfile())
+    private var specialDsp by mutableStateOf(DspProfile("Custom", 3, listOf(3,3,2,1,0,0,0,0,0), 2.5))
+    private var independent19 by mutableStateOf(false)
+    private var generalStats by mutableStateOf(DspStats())
+    private var specialStats by mutableStateOf(DspStats())
 
     // Elecciones para los bloques 0x28; clave: índice del bloque en el TZX.
     private val selectChoices = mutableMapOf<Int, Int>()
@@ -89,6 +107,7 @@ class MainActivity : ComponentActivity() {
 
     // Estado visible en Compose.
     private var status by mutableStateOf("Ready")
+    private var unsupportedTapeMessage by mutableStateOf<String?>(null)
     private var fileName by mutableStateOf(
         "No file selected"
     )
@@ -191,7 +210,13 @@ class MainActivity : ComponentActivity() {
     // PREPARAR DURACIONES
     // -----------------------------------------
 
-    private fun prepareProgress(tzx: TzxFile) {
+    private data class PreparedTape(val order: IntArray, val samples: LongArray, val starts: LongArray, val total: Long)
+    private val loadExecutor = Executors.newSingleThreadExecutor()
+    private var loading by mutableStateOf(false)
+    private var loadToken = 0
+    private var destroyed = false
+
+    private fun prepareProgress(tzx: TzxFile, choices: Map<Int, Int>): PreparedTape {
         // Expandir la secuencia de ejecución: las repeticiones cuentan también
         // para el tiempo total y la barra de progreso.
         data class LoopFrame(val firstIndex: Int, var remaining: Int)
@@ -222,7 +247,7 @@ class MainActivity : ComponentActivity() {
                     index = destination.toInt()
                 }
                 is TzxBlock.SelectBlock -> {
-                    val chosen = selectChoices[index] ?: 0
+                    val chosen = choices[index] ?: 0
                     if (chosen !in block.options.indices) {
                         throw TzxFormatException("Invalid 0x28 option in block ${index + 1}")
                     }
@@ -296,22 +321,117 @@ class MainActivity : ComponentActivity() {
             throw TzxFormatException("Call Sequence without 0x27 return")
         }
 
-        playbackOrder = order.toIntArray()
-        blockSamples = LongArray(playbackOrder.size)
-        blockStarts = LongArray(playbackOrder.size + 1)
+        val playbackOrder = order.toIntArray()
+        val blockSamples = LongArray(playbackOrder.size)
+        val blockStarts = LongArray(playbackOrder.size + 1)
         var accumulated = 0L
         for (step in playbackOrder.indices) {
             blockStarts[step] = accumulated
-            val samples = PulseGenerator.calculateBlockSamples(
-                tzx.blocks[playbackOrder[step]], sampleRate = sampleRate
-            )
+            val blockIndex = playbackOrder[step]
+            val samples = try {
+                PulseGenerator.calculateBlockSamples(
+                    tzx.blocks[blockIndex], sampleRate = sampleRate
+                )
+            } catch (e: IllegalArgumentException) {
+                throw TzxFormatException("Invalid TZX block #${blockIndex + 1}: ${e.message ?: "Invalid parameters"}")
+            }
             blockSamples[step] = samples
             accumulated += samples
         }
         blockStarts[playbackOrder.size] = accumulated
-        totalSamples = accumulated
+        return PreparedTape(playbackOrder, blockSamples, blockStarts, accumulated)
+    }
+
+    private fun applyPrepared(tape: PreparedTape) {
+        playbackOrder = tape.order
+        blockSamples = tape.samples
+        blockStarts = tape.starts
+        totalSamples = tape.total
         currentPlaybackIndex = 0
         resetProgress()
+    }
+
+    private fun clearTape() {
+        loadedTzx = null
+        currentBlockIndex = 0
+        currentPlaybackIndex = 0
+        playbackOrder = IntArray(0)
+        blockSamples = LongArray(0)
+        blockStarts = LongArray(0)
+        totalSamples = 0L
+        pendingSelectIndices = emptyList()
+        pendingSelectPosition = 0
+        selectChoices.clear()
+        fileName = "No file loaded"
+        resetProgress()
+    }
+
+    private fun loadTape(uri: Uri) {
+        unsupportedTapeMessage = null
+        stopAudio()
+        clearTape()
+        loading = true
+        status = "Loading TZX..."
+        val token = ++loadToken
+        loadExecutor.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw TzxFormatException("Could not open the file")
+                val tzx = TzxParser.parse(bytes)
+                val name = getFileName(uri)
+                val indices = tzx.blocks.indices.filter { tzx.blocks[it] is TzxBlock.SelectBlock }
+                val prepared = if (indices.isEmpty()) prepareProgress(tzx, emptyMap()) else null
+                mainHandler.post {
+                    if (!destroyed && token == loadToken) {
+                        loadedTzx = tzx
+                        fileName = name
+                        pendingSelectIndices = indices
+                        pendingSelectPosition = 0
+                        if (prepared != null) applyPrepared(prepared) else resetProgress()
+                        loading = false
+                        status = if (prepared != null) "TZX loaded successfully" else "Select the tape options"
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    if (!destroyed && token == loadToken) {
+                        clearTape()
+                        loading = false
+                        status = if (e is UnsupportedTzxBlockException) {
+                            unsupportedTapeMessage = e.message
+                            "Unsupported TZX block - Choose another file"
+                        } else "Error: ${e.message}"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun prepareSelectedTape(tzx: TzxFile) {
+        val choices = selectChoices.toMap()
+        val token = ++loadToken
+        loading = true
+        status = "Preparing tape..."
+        loadExecutor.execute {
+            try {
+                val prepared = prepareProgress(tzx, choices)
+                mainHandler.post {
+                    if (!destroyed && token == loadToken) {
+                        applyPrepared(prepared)
+                        loading = false
+                        status = "TZX loaded successfully"
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    if (!destroyed && token == loadToken) {
+                        clearTape()
+                        loading = false
+                        status = "Error: ${e.message}"
+                    }
+                }
+            }
+        }
     }
 
     private fun resetProgress() {
@@ -347,6 +467,8 @@ class MainActivity : ComponentActivity() {
     // -----------------------------------------
 
     private fun updateProgress(position: Long) {
+
+        if (playbackOrder.isEmpty()) return
 
         val tzx = loadedTzx ?: return
 
@@ -447,6 +569,69 @@ class MainActivity : ComponentActivity() {
     // PAUSA
     // -----------------------------------------
 
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private var focusRequest: AudioFocusRequest? = null
+    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var focusGeneration = 0
+    private var receiverRegistered = false
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && playing) {
+                pauseAudio()
+                status = "Audio disconnected - Press PLAY to resume"
+            }
+        }
+    }
+
+    private fun acquireAudioFocus(): Boolean {
+        if (focusListener != null) return true
+        val generation = ++focusGeneration
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            mainHandler.post {
+                if (!destroyed && generation == focusGeneration && playing &&
+                    (change == AudioManager.AUDIOFOCUS_LOSS ||
+                            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+                            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)) {
+                    pauseAudio()
+                    status = "Audio focus lost - Press PLAY to resume"
+                }
+            }
+        }
+        val result = if (Build.VERSION.SDK_INT >= 26) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(listener, mainHandler).build()
+            focusRequest = request
+            audioManager.requestAudioFocus(request)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            focusRequest = null
+            focusGeneration++
+            status = "Audio focus unavailable - Press PLAY to retry"
+            return false
+        }
+        focusListener = listener
+        return true
+    }
+
+    private fun releaseAudioFocus() {
+        focusGeneration++
+        val listener = focusListener ?: return
+        focusListener = null
+        if (Build.VERSION.SDK_INT >= 26) {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(listener)
+        }
+        focusRequest = null
+    }
+
     private fun pauseAudio() {
 
         if (!playing || paused) return
@@ -463,6 +648,7 @@ class MainActivity : ComponentActivity() {
 
         refreshPlaybackProgress(sessionId)
 
+        releaseAudioFocus()
         status = "Paused"
     }
 
@@ -473,16 +659,21 @@ class MainActivity : ComponentActivity() {
     private fun resumeAudio() {
 
         if (!playing || !paused) return
+        if (!acquireAudioFocus()) return
 
         try {
 
-            audioTrack?.play()
+            val track = audioTrack
+                ?: error("AudioTrack unavailable")
+
+            track.play()
 
             paused = false
             status = "Playing"
 
         } catch (e: Exception) {
 
+            stopAudio(resetPosition = false)
             status =
                 "Resume error: ${e.message}"
         }
@@ -497,6 +688,7 @@ class MainActivity : ComponentActivity() {
     ) {
 
         clearMessage()
+        releaseAudioFocus()
         sessionId++
         playing = false
         paused = false
@@ -598,6 +790,7 @@ class MainActivity : ComponentActivity() {
     // -----------------------------------------
 
     private fun playTzx() {
+        if (loading) return
 
         if (playing && paused) {
             resumeAudio()
@@ -626,6 +819,8 @@ class MainActivity : ComponentActivity() {
             currentPlaybackIndex = 0
         }
 
+        if (playbackOrder.isEmpty()) return
+        if (!acquireAudioFocus()) return
         val startIndex = currentPlaybackIndex
 
         sessionStartSample =
@@ -643,8 +838,25 @@ class MainActivity : ComponentActivity() {
 
         startProgressUpdates(id)
 
+        val dsp = generalDsp.create(sampleRate)
+        val dsp19 = if (independent19) specialDsp.create(sampleRate) else dsp
+        generalStats = DspStats()
+        specialStats = DspStats()
+
         audioThread = thread(name = "ZXAudio") {
 
+            var lastStatsAt = 0L
+            var activeDsp = dsp
+            fun publishStats(force: Boolean = false) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!force && now - lastStatsAt < 200) return
+                lastStatsAt = now
+                val g = dsp.stats()
+                val sp = if (dsp19 !== dsp) dsp19.stats() else DspStats()
+                runOnUiThread {
+                    if (sessionId == id) { generalStats = g; specialStats = sp }
+                }
+            }
             var track: AudioTrack? = null
 
             var finalStatus = "Stopped"
@@ -888,6 +1100,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        val selectedDsp = if (block is TzxBlock.GeneralizedData) dsp19 else dsp
+                        if (selectedDsp !== activeDsp) {
+                            selectedDsp.resetFilters()
+                            activeDsp = selectedDsp
+                        }
                         while (
                             isSessionActive(id) &&
                             !generator.isFinished()
@@ -901,6 +1118,8 @@ class MainActivity : ComponentActivity() {
                                 generator.fillBuffer(buffer)
 
                             if (count <= 0) break
+                            activeDsp.process(buffer, count)
+                            publishStats()
 
                             var offset = 0
 
@@ -963,6 +1182,8 @@ class MainActivity : ComponentActivity() {
                                 if (!isSessionActive(id)) break
                                 val count = generator.fillBuffer(buffer)
                                 if (count <= 0) break
+                                activeDsp.process(buffer, count)
+                                publishStats()
                                 var offset = 0
                                 while (offset < count && isSessionActive(id)) {
                                     waitWhilePaused(id)
@@ -1009,6 +1230,7 @@ class MainActivity : ComponentActivity() {
                     "Playback error: ${e.message}"
 
             } finally {
+                publishStats(true)
 
                 // Capturar el último punto reproducido
                 // antes de liberar AudioTrack.
@@ -1070,6 +1292,7 @@ class MainActivity : ComponentActivity() {
 
                     if (sessionId == id) {
 
+                        releaseAudioFocus()
                         playing = false
                         paused = false
 
@@ -1121,6 +1344,83 @@ class MainActivity : ComponentActivity() {
     // -----------------------------------------
     // INTERFAZ
     // -----------------------------------------
+
+    @Composable
+    private fun AudioSettingsDialog(onClose: () -> Unit) {
+        var edit19 by remember { mutableStateOf(false) }
+        val profile = if (edit19) specialDsp else generalDsp
+        val stats = if (edit19) specialStats else generalStats
+        fun update(value: DspProfile) { if (edit19) specialDsp = value else generalDsp = value }
+        AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text("Audio DSP") },
+            text = {
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(selected = !edit19, onClick = { edit19 = false }, label = { Text("General") })
+                        FilterChip(selected = edit19, onClick = { edit19 = true }, label = { Text("Block 0x19") })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = independent19, enabled = !playing, onCheckedChange = { independent19 = it })
+                        Text("Independent DSP for 0x19")
+                    }
+                    if (edit19 && !independent19) Text("Inactive: general profile is used.")
+                    if (playing) Text("Stop playback to change settings.")
+                    Text("Equalizer")
+                    for (modes in listOf(listOf("Off", "48K Boost", "Custom"))) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (mode in modes) FilterChip(selected = profile.mode == mode, enabled = !playing,
+                                onClick = {
+                                    update(when (mode) {
+                                        "48K Boost" -> default48KProfile()
+                                        else -> profile.copy(mode = mode)
+                                    })
+                                }, label = { Text(mode, fontSize = 11.sp) })
+                        }
+                    }
+                    Text("Preamp: ${profile.preamp} dB")
+                    Slider(value = profile.preamp.toFloat(), valueRange = -12f..12f, steps = 23,
+                        enabled = !playing, onValueChange = { update(profile.copy(preamp = it.roundToInt())) })
+                    Text("Band gains (individual, approximate combined response)")
+                    AudioDsp.frequencies.forEachIndexed { index, hz ->
+                        val db = if (profile.mode == "Off") 0 else profile.bands[index]
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("$hz Hz", style = MaterialTheme.typography.bodySmall)
+                            Text("$db dB", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Slider(value = db.toFloat(), valueRange = -12f..12f, steps = 23,
+                            enabled = !playing && profile.mode != "Off", onValueChange = { value ->
+                                update(profile.copy(mode = "Custom", bands = profile.bands.toMutableList().apply { set(index, value.roundToInt()) }))
+                            })
+                    }
+                    Text("Filter Q: %.3f".format(profile.q))
+                    Slider(value = profile.q.toFloat(), valueRange = 0.5f..5f, enabled = !playing,
+                        onValueChange = { update(profile.copy(q = it.toDouble())) })
+                    for (values in listOf(listOf(kotlin.math.sqrt(2.0), 2.0, 2.5), listOf(3.0, 4.0))) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (q in values) FilterChip(selected = profile.q == q, enabled = !playing,
+                                onClick = { update(profile.copy(q = q)) }, label = { Text("%.3f".format(q)) })
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = profile.limiter, enabled = !playing, onCheckedChange = { update(profile.copy(limiter = it)) })
+                        Text("Soft peak limiter")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = profile.silence, enabled = !playing, onCheckedChange = { update(profile.copy(silence = it)) })
+                        Text("Preserve digital silence")
+                    }
+                    HorizontalDivider()
+                    Text("Signal monitoring (before limiter)")
+                    Text("Peak: ${stats.dbfs} dBFS")
+                    Text("Over full scale: %.2f%% (%d / %d)".format(stats.percent, stats.clipped, stats.samples))
+                    LinearProgressIndicator(progress = { (stats.percent / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            dismissButton = { TextButton(enabled = !playing, onClick = { update(DspProfile()) }) { Text("RESET") } },
+            confirmButton = { TextButton(onClick = onClose) { Text("CLOSE") } }
+        )
+    }
 
     private fun openHelpLink(url: String) {
         try {
@@ -1231,6 +1531,20 @@ class MainActivity : ComponentActivity() {
     ) {
 
         super.onCreate(savedInstanceState)
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(noisyReceiver, filter)
+        }
+        receiverRegistered = true
+
+        // Restore only the current Activity session, not a persistent preference.
+        savedInstanceState?.let { state ->
+            generalDsp = restoreDsp(state.getBundle("dsp.general"), generalDsp)
+            specialDsp = restoreDsp(state.getBundle("dsp.special"), specialDsp)
+            independent19 = state.getBoolean("dsp.independent19", false)
+        }
 
         setContent {
 
@@ -1243,6 +1557,8 @@ class MainActivity : ComponentActivity() {
 
                     var showHelp by remember { mutableStateOf(false) }
                     if (showHelp) HelpDialog(onClose = { showHelp = false })
+                    var showAudioSettings by remember { mutableStateOf(false) }
+                    if (showAudioSettings) AudioSettingsDialog { showAudioSettings = false }
 
                     val filePicker =
                         rememberLauncherForActivityResult(
@@ -1252,74 +1568,26 @@ class MainActivity : ComponentActivity() {
 
                             if (uri != null) {
 
-                                stopAudio()
-                                selectChoices.clear()
-                                pendingSelectIndices = emptyList()
-                                pendingSelectPosition = 0
-
-                                try {
-
-                                    val bytes =
-                                        contentResolver
-                                            .openInputStream(uri)
-                                            ?.use {
-                                                it.readBytes()
-                                            }
-                                            ?: throw Exception(
-                                                "Could not open the file"
-                                            )
-
-                                    val tzx =
-                                        TzxParser.parse(bytes)
-
-                                    loadedTzx = tzx
-                                    currentBlockIndex = 0
-
-                                    val selectIndices = tzx.blocks.indices.filter {
-                                        tzx.blocks[it] is TzxBlock.SelectBlock
-                                    }
-                                    pendingSelectIndices = selectIndices
-                                    pendingSelectPosition = 0
-                                    // La duración se calcula después de elegir las rutas.
-                                    if (selectIndices.isEmpty()) prepareProgress(tzx)
-                                    else {
-                                        playbackOrder = IntArray(0)
-                                        blockSamples = LongArray(0)
-                                        blockStarts = LongArray(0)
-                                        totalSamples = 0L
-                                        resetProgress()
-                                    }
-
-                                    fileName = getFileName(uri)
-
-                                    status = if (selectIndices.isEmpty())
-                                        "TZX loaded successfully"
-                                    else "Select the tape options"
-
-                                } catch (e: Exception) {
-
-                                    loadedTzx = null
-                                    currentBlockIndex = 0
-                                    currentPlaybackIndex = 0
-                                    playbackOrder = IntArray(0)
-                                    pendingSelectIndices = emptyList()
-                                    selectChoices.clear()
-
-                                    fileName =
-                                        "No file loaded"
-
-
-                                    blockSamples = LongArray(0)
-                                    blockStarts = LongArray(0)
-                                    totalSamples = 0L
-
-                                    resetProgress()
-
-                                    status =
-                                        "Error: ${e.message}"
-                                }
+                                loadTape(uri)
                             }
                         }
+
+                    unsupportedTapeMessage?.let { message ->
+                        AlertDialog(
+                            onDismissRequest = { unsupportedTapeMessage = null },
+                            title = { Text("Unsupported TZX file") },
+                            text = { Text(message) },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    unsupportedTapeMessage = null
+                                    filePicker.launch(arrayOf("*/*"))
+                                }) { Text("CHOOSE ANOTHER FILE") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { unsupportedTapeMessage = null }) { Text("CLOSE") }
+                            }
+                        )
+                    }
 
                     customInfoDialog?.let { info ->
                         var hex by remember(info) { mutableStateOf(false) }
@@ -1386,13 +1654,7 @@ class MainActivity : ComponentActivity() {
                                                 } else {
                                                     pendingSelectIndices = emptyList()
                                                     pendingSelectPosition = 0
-                                                    try {
-                                                        loadedTzx?.let { prepareProgress(it) }
-                                                        status = "TZX loaded successfully"
-                                                    } catch (e: Exception) {
-                                                        playbackOrder = IntArray(0)
-                                                        status = "Error: ${e.message}"
-                                                    }
+                                                    loadedTzx?.let { prepareSelectedTape(it) }
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()
@@ -1429,18 +1691,43 @@ class MainActivity : ComponentActivity() {
                             }
                             Text(
                                 "ZX TAPE PLAYER",
-                                modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
-                                style = MaterialTheme.typography.headlineMedium,
+                                modifier = Modifier.align(Alignment.Center).padding(start = 40.dp, end = 80.dp),
+                                style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             IconButton(
                                 onClick = { darkOverride = !dark },
-                                modifier = Modifier.align(Alignment.CenterEnd)
+                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp)
                                     .size(40.dp)
                                     .semantics { contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode" }
                             ) {
                                 Text(if (dark) "☀" else "☾", fontSize = 23.sp)
+                            }
+                            IconButton(
+                                onClick = { showAudioSettings = true },
+                                modifier = Modifier.align(Alignment.CenterEnd).size(40.dp)
+                                    .semantics { contentDescription = "Audio settings" }
+                            ) {
+                                val iconColor = LocalContentColor.current
+                                Canvas(modifier = Modifier.size(26.dp)) {
+                                    val radius = size.width * 0.105f
+                                    val stroke = 1.8.dp.toPx()
+                                    val top = size.height * 0.08f
+                                    val bottom = size.height * 0.92f
+                                    val positions = listOf(0.18f, 0.50f, 0.82f)
+                                    val knobs = listOf(0.32f, 0.70f, 0.43f)
+                                    positions.forEachIndexed { index, position ->
+                                        val x = size.width * position
+                                        val y = size.height * knobs[index]
+                                        drawLine(iconColor, Offset(x, top), Offset(x, y - radius),
+                                            strokeWidth = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                        drawLine(iconColor, Offset(x, y + radius), Offset(x, bottom),
+                                            strokeWidth = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                        drawCircle(iconColor, radius = radius, center = Offset(x, y),
+                                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke))
+                                    }
+                                }
                             }
                         }
 
@@ -1473,6 +1760,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(12.dp))
 
                         Button(
+                            enabled = !loading,
                             onClick = {
                                 filePicker.launch(
                                     arrayOf("*/*")
@@ -1480,9 +1768,10 @@ class MainActivity : ComponentActivity() {
                             }
                         ) {
 
-                            Text("OPEN TZX")
+                            Text(if (loading) "LOADING..." else "OPEN TZX")
                         }
 
+                        if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(
                             Modifier.height(8.dp)
                         )
@@ -1516,18 +1805,9 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        Spacer(
-                            Modifier.height(6.dp)
-                        )
-
-                        Text(
-                            "${(tapeProgress * 100).toInt()} %",
-                            style =
-                                MaterialTheme.typography.bodySmall
-                        )
 
                         Spacer(
-                            Modifier.height(16.dp)
+                            Modifier.height(12.dp)
                         )
 
                         // -----------------------------
@@ -1552,18 +1832,9 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        Spacer(
-                            Modifier.height(6.dp)
-                        )
-
-                        Text(
-                            "${(blockProgress * 100).toInt()} %",
-                            style =
-                                MaterialTheme.typography.bodySmall
-                        )
 
                         Spacer(
-                            Modifier.height(16.dp)
+                            Modifier.height(12.dp)
                         )
 
                         // -----------------------------
@@ -1592,7 +1863,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             IconButton(
                                 onClick = { skipBlock(-1) },
-                                enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                                enabled = !loading && loadedTzx != null && playbackOrder.isNotEmpty(),
                                 modifier = Modifier.size(52.dp)
                             ) {
                                 Text("⏮", style = MaterialTheme.typography.headlineMedium)
@@ -1600,7 +1871,7 @@ class MainActivity : ComponentActivity() {
 
                             IconButton(
                                 onClick = { playTzx() },
-                                enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                                enabled = !loading && loadedTzx != null && playbackOrder.isNotEmpty(),
                                 modifier = Modifier.size(52.dp)
                             ) {
                                 Text("▶", style = MaterialTheme.typography.headlineMedium)
@@ -1619,6 +1890,7 @@ class MainActivity : ComponentActivity() {
                                     stopAudio()
                                     status = "Stopped - Start of tape"
                                 },
+                                enabled = !loading,
                                 modifier = Modifier.size(52.dp)
                             ) {
                                 Text("■", style = MaterialTheme.typography.headlineMedium)
@@ -1626,7 +1898,7 @@ class MainActivity : ComponentActivity() {
 
                             IconButton(
                                 onClick = { skipBlock(1) },
-                                enabled = loadedTzx != null && playbackOrder.isNotEmpty(),
+                                enabled = !loading && loadedTzx != null && playbackOrder.isNotEmpty(),
                                 modifier = Modifier.size(52.dp)
                             ) {
                                 Text("⏭", style = MaterialTheme.typography.headlineMedium)
@@ -1646,9 +1918,6 @@ class MainActivity : ComponentActivity() {
                         }
                         val hardwareBlocks = remember(loadedTzx) {
                             loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.HardwareInfo>()
-                        }
-                        val customBlocks = remember(loadedTzx) {
-                            loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.CustomInfo>()
                         }
                         if (archiveBlocks.isNotEmpty() || hardwareBlocks.isNotEmpty()) {
                             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -1704,11 +1973,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        customBlocks.forEachIndexed { index, info ->
-                            TextButton(onClick = { customInfoDialog = info }) {
-                                Text("0x35 · ${index + 1} · ${info.identifier.trimEnd(' ', '\u0000')}")
-                            }
-                        }
 
                         Spacer(
                             Modifier.height(20.dp)
@@ -1725,8 +1989,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() {
+    private fun saveDsp(profile: DspProfile): Bundle = Bundle().apply {
+        putString("mode", profile.mode)
+        putInt("preamp", profile.preamp)
+        putIntArray("bands", profile.bands.toIntArray())
+        putDouble("q", profile.q)
+        putBoolean("limiter", profile.limiter)
+        putBoolean("silence", profile.silence)
+    }
 
+    private fun restoreDsp(state: Bundle?, fallback: DspProfile): DspProfile {
+        if (state == null) return fallback
+        return DspProfile(
+            mode = state.getString("mode") ?: fallback.mode,
+            preamp = state.getInt("preamp", fallback.preamp),
+            bands = state.getIntArray("bands")?.toList() ?: fallback.bands,
+            q = state.getDouble("q", fallback.q),
+            limiter = state.getBoolean("limiter", fallback.limiter),
+            silence = state.getBoolean("silence", fallback.silence)
+        )
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBundle("dsp.general", saveDsp(generalDsp))
+        outState.putBundle("dsp.special", saveDsp(specialDsp))
+        outState.putBoolean("dsp.independent19", independent19)
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        loadToken++
+        loadExecutor.shutdownNow()
+        if (receiverRegistered) {
+            unregisterReceiver(noisyReceiver)
+            receiverRegistered = false
+        }
         stopAudio()
 
         super.onDestroy()
