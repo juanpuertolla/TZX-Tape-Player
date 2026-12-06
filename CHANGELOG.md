@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Increase the automatic end-of-data termination pause from 1 ms to 1000 ms to improve tape loading reliability.
+- Redesign playback controls with a ZX Spectrum-inspired appearance.
+- Add mechanical button press animations.
+- Add green playback and yellow pause state indicators.
+- Add decorative Spectrum rainbow stripes behind the NEXT button.
+- Introduce dedicated light and dark playback control styles.
+
+### Compatibility
+
+- Retain the standard Android typography for readability.
+- Preserve existing pulse generation algorithms and DSP processing.
+- Retain 44.1 kHz, 16-bit mono PCM audio output.
+- Preserve existing tape stop and resume behaviour.
+- Leave original TZX files unchanged.
+
 ## v1.0.1
 
 ### Fixed

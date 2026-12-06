@@ -38,6 +38,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
@@ -1346,6 +1357,117 @@ class MainActivity : ComponentActivity() {
     // -----------------------------------------
 
     @Composable
+    private fun SpectrumTransportControls(dark: Boolean) {
+        val playbackStatus = status
+        val ready = !loading && loadedTzx != null && playbackOrder.isNotEmpty()
+        val activePlay = playing && !paused
+        val activePause = (playing && paused) || playbackStatus.startsWith("Tape paused.")
+        Box(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                .background(if (dark) Color(0xFF111111) else Color.White).padding(horizontal = 5.dp, vertical = 5.dp)
+        ) {
+            Canvas(Modifier.matchParentSize()) {
+                val stripeWidth = size.width * 0.043f
+                val slant = size.width * 0.095f
+                val cornerX = size.width - 20.dp.toPx()
+                val cornerY = 72.dp.toPx()
+                val bottom = cornerY + 22.dp.toPx()
+                val top = cornerY - 22.dp.toPx()
+                val x = cornerX - 3.5f * stripeWidth - slant / 2f
+                listOf(Color(0xFFFF3038), Color(0xFFFFDF00), Color(0xFF50CE37), Color(0xFF22C8EE))
+                    .forEachIndexed { i, color ->
+                        val left = x + i * stripeWidth
+                        drawPath(Path().apply {
+                            moveTo(left, bottom)
+                            lineTo(left + slant, top)
+                            lineTo(left + slant + stripeWidth, top)
+                            lineTo(left + stripeWidth, bottom)
+                            close()
+                        }, color)
+                    }
+            }
+            Row(Modifier.fillMaxWidth().padding(end = 20.dp, bottom = 26.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                SpectrumKey("PREV", Color(0xFFEEEEEE), ready, false, Modifier.weight(1f), dark) { skipBlock(-1) }
+                SpectrumKey("STOP", Color(0xFFFF4C42), !loading, false, Modifier.weight(1f), dark) {
+                    stopAudio()
+                    status = "Stopped - Start of tape"
+                }
+                SpectrumKey("PLAY", Color(0xFFA0F765), ready, activePlay, Modifier.weight(1f), dark) { playTzx() }
+                SpectrumKey("PAUSE", Color(0xFFFFCF35), playing && !paused, activePause, Modifier.weight(1f), dark) { pauseAudio() }
+                SpectrumKey("NEXT", Color(0xFF45C6F2), ready, false, Modifier.weight(1f), dark) { skipBlock(1) }
+            }
+        }
+    }
+
+    @Composable
+    private fun SpectrumKey(label: String, accent: Color, enabled: Boolean, active: Boolean,
+                            modifier: Modifier = Modifier, dark: Boolean, onClick: () -> Unit) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val down = pressed || active
+        val shape = RoundedCornerShape(6.dp)
+        val keyAccent = if (dark) accent else when (label) {
+            "PREV" -> Color(0xFF333333)
+            "STOP" -> Color(0xFFD32F2F)
+            "PLAY" -> Color(0xFF388E18)
+            "PAUSE" -> Color(0xFF987000)
+            else -> Color(0xFF007B9D)
+        }
+        val ink = keyAccent.copy(alpha = if (enabled || active) 1f else 0.35f)
+        Box(modifier.height(72.dp).clip(shape).background(if (dark) Color(0xFF050505) else Color(0xFFAAAAAA))
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled,
+                role = Role.Button, onClick = onClick)) {
+            Column(
+                Modifier.fillMaxWidth().offset(y = if (down) 4.dp else 0.dp).height(68.dp)
+                    .clip(shape).background(Brush.verticalGradient(listOf(
+                        if (dark) {
+                            if (active) accent.copy(alpha = 0.22f) else Color(0xFF343434)
+                        } else if (active) Color(0xFFE2F1D9) else Color(0xFFFAFAFA),
+                        if (dark) {
+                            if (active) accent.copy(alpha = 0.10f) else Color(0xFF242424)
+                        } else if (active) Color(0xFFC9E4BB) else Color(0xFFDADADA))))
+                    .border(1.dp, if (active) keyAccent else if (dark) Color(0xFF505050) else Color(0xFFB5B5B5), shape),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Canvas(Modifier.size(27.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val symbol = if (label == "NEXT") (if (dark) Color(0xFFEEEEEE) else Color(0xFF333333)).copy(alpha = ink.alpha) else ink
+                    fun triangle(left: Float, right: Float) {
+                        drawPath(Path().apply {
+                            moveTo(w * left, h * 0.08f)
+                            lineTo(w * right, h * 0.5f)
+                            lineTo(w * left, h * 0.92f)
+                            close()
+                        }, symbol)
+                    }
+                    when (label) {
+                        "PREV" -> {
+                            drawRect(symbol, Offset(w * .08f, h * .12f), Size(w * .15f, h * .76f))
+                            triangle(.92f, .29f)
+                        }
+                        "NEXT" -> {
+                            triangle(.08f, .71f)
+                            drawRect(symbol, Offset(w * .77f, h * .12f), Size(w * .15f, h * .76f))
+                        }
+                        "PLAY" -> triangle(.18f, .9f)
+                        "STOP" -> drawRect(symbol, Offset(w * .16f, h * .16f), Size(w * .68f, h * .68f))
+                        "PAUSE" -> {
+                            drawRect(symbol, Offset(w * .18f, h * .08f), Size(w * .24f, h * .84f))
+                            drawRect(symbol, Offset(w * .58f, h * .08f), Size(w * .24f, h * .84f))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(label, color = ink, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, softWrap = false)
+            }
+        }
+    }
+
+    @Composable
     private fun AudioSettingsDialog(onClose: () -> Unit) {
         var edit19 by remember { mutableStateOf(false) }
         val profile = if (edit19) specialDsp else generalDsp
@@ -1552,7 +1674,7 @@ class MainActivity : ComponentActivity() {
             var darkOverride by remember { mutableStateOf<Boolean?>(null) }
             val dark = darkOverride ?: systemDark
 
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme(background = Color.White, surface = Color.White)) {
                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
 
                     var showHelp by remember { mutableStateOf(false) }
@@ -1857,53 +1979,7 @@ class MainActivity : ComponentActivity() {
                         // CONTROLES
                         // -----------------------------
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = { skipBlock(-1) },
-                                enabled = !loading && loadedTzx != null && playbackOrder.isNotEmpty(),
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Text("⏮", style = MaterialTheme.typography.headlineMedium)
-                            }
-
-                            IconButton(
-                                onClick = { playTzx() },
-                                enabled = !loading && loadedTzx != null && playbackOrder.isNotEmpty(),
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Text("▶", style = MaterialTheme.typography.headlineMedium)
-                            }
-
-                            IconButton(
-                                onClick = { pauseAudio() },
-                                enabled = playing && !paused,
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Text("⏸", style = MaterialTheme.typography.headlineMedium)
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    stopAudio()
-                                    status = "Stopped - Start of tape"
-                                },
-                                enabled = !loading,
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Text("■", style = MaterialTheme.typography.headlineMedium)
-                            }
-
-                            IconButton(
-                                onClick = { skipBlock(1) },
-                                enabled = !loading && loadedTzx != null && playbackOrder.isNotEmpty(),
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Text("⏭", style = MaterialTheme.typography.headlineMedium)
-                            }
-                        }
+                        SpectrumTransportControls(dark)
 
                         Text(
                             describeBlock(displayedBlock - 1),

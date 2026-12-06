@@ -41,6 +41,8 @@ When a tape contains a stop instruction, resume playback when the computer is re
 - Light and dark themes.
 - Integrated offline help, README, About and GitHub links.
 - Automatic end-of-data pulse termination before zero-duration tape stops and at the end of the tape.
+- ZX Spectrum-inspired playback controls with animated mechanical buttons.
+- Dedicated light and dark playback control styles.
 
 ## TZX block support
 
@@ -103,7 +105,7 @@ These results apply to the tested tape images and devices and do not guarantee c
 CSW Z-RLE support is implemented but still awaits a dedicated playback test.
 ## End-of-data signal termination
 
-Starting with version 1.0.1, the player automatically applies a 1 ms effective pause to data blocks with no internal pause when they are followed by a zero-duration tape stop (0x20) or the end of the tape.
+Starting with version 1.0.1, the player automatically applies a 1000 ms effective pause to data blocks with no internal pause when they are followed by a zero-duration tape stop (0x20) or the end of the tape.
 
 This correction applies to:
 

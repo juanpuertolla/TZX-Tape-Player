@@ -40,10 +40,10 @@ class PulseGenerator(
                 }
             }
             return when (block) {
-                is TzxBlock.StandardSpeedData -> block.copy(pauseMs = 1)
-                is TzxBlock.TurboSpeedData -> block.copy(pauseMs = 1)
-                is TzxBlock.PureData -> block.copy(pauseMs = 1)
-                is TzxBlock.GeneralizedData -> block.copy(pauseMs = 1)
+                is TzxBlock.StandardSpeedData -> block.copy(pauseMs = 1000)
+                is TzxBlock.TurboSpeedData -> block.copy(pauseMs = 1000)
+                is TzxBlock.PureData -> block.copy(pauseMs = 1000)
+                is TzxBlock.GeneralizedData -> block.copy(pauseMs = 1000)
                 else -> block
             }
         }
