@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.1.0
 
 ### Changed
+
+- Increase PCM output from 44.1 kHz to 48 kHz for finer pulse timing and to match common Android mixer rates.
+- Reduce the default 48K Boost preamp from +5 dB to +4 dB.
 
 - Increase the automatic end-of-data termination pause from 1 ms to 1000 ms to improve tape loading reliability.
 - Redesign playback controls with a ZX Spectrum-inspired appearance.
@@ -15,9 +18,16 @@
 
 - Retain the standard Android typography for readability.
 - Preserve existing pulse generation algorithms and DSP processing.
-- Retain 44.1 kHz, 16-bit mono PCM audio output.
+- Retain 16-bit mono PCM audio output at the new 48 kHz sample rate.
 - Preserve existing tape stop and resume behaviour.
 - Leave original TZX files unchanged.
+- Validate 48 kHz playback on real ZX Spectrum 48K+ hardware, including Twister in CSW Recording (0x18) format.
+- Confirm matching playback and mixer sample rates using AudioFlinger on the tested Android device.
+- Dedicated CSW Z-RLE playback testing remains pending.
+
+### Documentation
+
+- Update project README for the new sample rate, DSP preset and termination pause.
 
 ## v1.0.1
 

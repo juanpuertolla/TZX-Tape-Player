@@ -1,13 +1,14 @@
 package com.example.zxtapeplayer
 
 class PulseGenerator(
-    private val sampleRate: Int = 44100,
+    private val sampleRate: Int = DEFAULT_SAMPLE_RATE,
     private val cpuClock: Double = 3500000.0
 ) {
 
 
     companion object {
 
+        const val DEFAULT_SAMPLE_RATE = 48000
         const val CHUNK_SIZE = 4096
         // Effective playback only: close the last data pulse before STOP or EOF.
         // Inspect the expanded playback order, not the physical file order.
@@ -56,7 +57,7 @@ class PulseGenerator(
 
         fun calculateBlockSamples(
             block: TzxBlock,
-            sampleRate: Int = 44100,
+            sampleRate: Int = DEFAULT_SAMPLE_RATE,
             cpuClock: Double = 3500000.0
         ): Long {
 
@@ -291,7 +292,7 @@ class PulseGenerator(
 
     private var cswLengths = intArrayOf()
     private var cswIndex = 0
-    private var cswRate = 44100
+    private var cswRate = sampleRate
 
     private var sequenceLengths: List<Int> = emptyList()
     private var sequenceIndex = 0
@@ -826,7 +827,7 @@ class PulseGenerator(
         sampleRemainder =
             exactSamples - pulseSamplesRemaining
 
-        // A 44100 Hz los pulsos estándar
+        // A 44100 y 48000 Hz los pulsos estándar
         // siempre producen varias muestras.
         // Se mantiene el acumulador para
         // conservar el tiempo total.

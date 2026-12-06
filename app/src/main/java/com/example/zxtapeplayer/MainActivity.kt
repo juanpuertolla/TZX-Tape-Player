@@ -54,7 +54,7 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
-    private val sampleRate = 44100
+    private val sampleRate = PulseGenerator.DEFAULT_SAMPLE_RATE
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
     // Modo de máquina para el bloque condicional 0x2A.
     private var mode48K by mutableStateOf(true)
     private fun default48KProfile() = DspProfile(
-        "48K Boost", 5, listOf(8,8,8,0,0,0,0,0,0), 2.5,
+        "48K Boost", 4, listOf(8,8,8,0,0,0,0,0,0), 2.5,
         limiter = false, silence = false
     )
 
@@ -1590,7 +1590,7 @@ class MainActivity : ComponentActivity() {
                                     Text("An Android TZX tape player designed for real ZX Spectrum computers.")
                                     Text("Project: juanpuertolla")
                                     Text("Kotlin · Jetpack Compose")
-                                    Text("PCM Mono · 44100 Hz · 16 bits")
+                                    Text("PCM Mono · $sampleRate Hz · 16 bits")
                                     Text("Thanks to the authors of the TZX specification, Gerton Lunter for WinZ80, and the ZX Spectrum preservation community.")
                                 }
                                 2 -> {
@@ -1858,7 +1858,7 @@ class MainActivity : ComponentActivity() {
                         )
 
                         Text(
-                            "PCM Mono · 44100 Hz · 16 bits",
+                            "PCM Mono · $sampleRate Hz · 16 bits",
                             style =
                                 MaterialTheme.typography.bodySmall
                         )
