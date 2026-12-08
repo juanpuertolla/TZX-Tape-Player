@@ -132,9 +132,11 @@ class PulseGenerator(
                 is TzxBlock.GeneralizedData -> {
                     var total = 0L
                     for ((symbolIndex, repetitions) in block.pilotRuns) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
                         total += block.pilotSymbols[symbolIndex].pulseLengths.sumOf { it.toLong() } * repetitions
                     }
                     for (i in 0 until block.dataSymbolCount) {
+                        if (i and 1023 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
                         val symbol = decodeGeneralizedSymbolIndex(block.packedData, block.dataBitsPerSymbol, i)
                         total += block.dataSymbols[symbol].pulseLengths.sumOf { it.toLong() }
                     }
@@ -227,6 +229,7 @@ class PulseGenerator(
             var oneBits = 0L
 
             for (index in data.indices) {
+                        if (index and 1023 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
 
                 val value = data[index].toInt() and 0xFF
 

@@ -296,7 +296,39 @@ object TzxParser {
 
     private val signature = "ZXTape!".toByteArray(StandardCharsets.US_ASCII)
 
+    const val MAX_FILE_BYTES = 32 * 1024 * 1024
+    private const val MAX_PARSE_BUDGET = 96L * 1024 * 1024
+    private const val MAX_BLOCKS = 500_000
+
+    // Conservative allocation accounting, not an exact JVM heap measurement.
+    private class ParseBudget {
+        private var used = 0L
+        fun reserve(amount: Long) {
+            if (amount < 0 || amount > MAX_PARSE_BUDGET - used) {
+                throw TzxFormatException("TZX exceeds parser memory budget (96 MiB)")
+            }
+            used += amount
+        }
+    }
+
+    fun readBounded(input: java.io.InputStream): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (count > MAX_FILE_BYTES - output.size()) {
+                throw TzxFormatException("TZX file exceeds 32 MiB limit")
+            }
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray()
+    }
+
     fun parse(bytes: ByteArray): TzxFile {
+        if (bytes.size > MAX_FILE_BYTES) throw TzxFormatException("TZX file exceeds 32 MiB limit")
+        val budget = ParseBudget()
         if (bytes.size < 10) {
             throw TzxFormatException("TZX file too short")
         }
@@ -314,10 +346,13 @@ object TzxParser {
         val majorVersion = bytes[8].toInt() and 0xFF
         val minorVersion = bytes[9].toInt() and 0xFF
 
-        val reader = Reader(bytes, 10)
+        val reader = Reader(bytes, 10, budget)
         val blocks = mutableListOf<TzxBlock>()
 
         while (reader.remaining() > 0) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            if (blocks.size >= MAX_BLOCKS) throw TzxFormatException("Too many TZX blocks")
+            budget.reserve(128)
             val blockOffset = reader.position
             when (val blockId = reader.readU8()) {
                 // 0x10 - STANDARD SPEED DATA
@@ -469,11 +504,13 @@ object TzxParser {
                                 val chunk = ByteArray(8192)
                                 val maxBytes = pulseCount * 5L
                                 while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
                                     val count = stream.read(chunk)
                                     if (count < 0) break
                                     if (output.size().toLong() + count > maxBytes) {
                                         throw TzxFormatException("Decompressed CSW too large")
                                     }
+                                    budget.reserve(count.toLong() * 3)
                                     output.write(chunk, 0, count)
                                 }
                                 output.toByteArray()
@@ -485,9 +522,11 @@ object TzxParser {
                     if (pulseCount > raw.size.toLong()) {
                         throw TzxFormatException("Invalid CSW pulse count")
                     }
+                    budget.reserve(pulseCount * 4 + 24)
                     val pulses = IntArray(pulseCount.toInt())
                     var cursor = 0
                     for (i in pulses.indices) {
+                        if (i and 1023 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
                         if (cursor >= raw.size) throw TzxFormatException("Incomplete CSW")
                         var duration = raw[cursor++].toInt() and 0xFF
                         if (duration == 0) {
@@ -533,8 +572,9 @@ object TzxParser {
                         throw TzxFormatException("0x19 symbols without pulses at $blockOffset")
                     }
 
-                    fun readSymbols(count: Int, maxPulses: Int): List<TzxBlock.GeneralizedSymbol> =
-                        List(count) {
+                    fun readSymbols(count: Int, maxPulses: Int): List<TzxBlock.GeneralizedSymbol> {
+                        budget.reserve(count.toLong() * (96 + maxPulses * 24))
+                        return List(count) {
                             val flags = reader.readU8()
                             if (flags and 0xFC != 0) {
                                 throw TzxFormatException("Invalid 0x19 symbol flags at $blockOffset")
@@ -547,9 +587,12 @@ object TzxParser {
                             TzxBlock.GeneralizedSymbol(flags, if (firstZero < 0) lengths else lengths.copyOf(firstZero))
                         }
 
+                    }
+                    budget.reserve(pilotRunCount * 48)
                     val pilotSymbols = if (pilotRunCount > 0)
                         readSymbols(pilotAlphabetSize, maxPilotPulses) else emptyList()
                     val pilotRuns = if (pilotRunCount > 0) List(pilotRunCount.toInt()) {
+                        if (it and 1023 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
                         val index = reader.readU8()
                         val repeats = reader.readU16()
                         if (index >= pilotAlphabetSize || repeats == 0) {
@@ -572,6 +615,7 @@ object TzxParser {
                     // Comprobar que todos los índices de datos son válidos.
                     if (bits > 0) {
                         for (i in 0 until dataCount.toInt()) {
+                            if (i and 1023 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
                             var index = 0
                             val startBit = i.toLong() * bits
                             for (j in 0 until bits) {
@@ -634,6 +678,7 @@ object TzxParser {
                 // 0x26 - CALL SEQUENCE: U16 número de llamadas + offsets S16.
                 0x26 -> {
                     val count = reader.readU16()
+                    budget.reserve(count.toLong() * 24)
                     val offsets = List(count) {
                         val raw = reader.readU16()
                         if (raw >= 0x8000) raw - 0x10000 else raw
@@ -719,7 +764,7 @@ object TzxParser {
                 // y por cada entrada U8 tipo, U8 longitud, texto.
                 0x32 -> {
                     val infoLength = reader.readU16()
-                    val payload = Reader(reader.readBytes(infoLength), 0)
+                    val payload = Reader(reader.readBytes(infoLength), 0, budget)
                     val count = payload.readU8()
                     val entries = List(count) {
                         val type = payload.readU8()
@@ -809,7 +854,8 @@ object TzxParser {
 
     private class Reader(
         private val bytes: ByteArray,
-        var position: Int
+        var position: Int,
+        private val budget: ParseBudget
     ) {
         fun remaining(): Int = bytes.size - position
 
@@ -847,6 +893,7 @@ object TzxParser {
 
         fun readBytes(count: Int): ByteArray {
             requireBytes(count)
+            budget.reserve(count.toLong() + 24)
             val result = bytes.copyOfRange(position, position + count)
             position += count
             return result

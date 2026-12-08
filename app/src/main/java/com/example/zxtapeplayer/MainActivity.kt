@@ -83,13 +83,21 @@ class MainActivity : ComponentActivity() {
     )
 
     private var generalDsp by mutableStateOf(default48KProfile())
-    private var specialDsp by mutableStateOf(DspProfile("Custom", 3, listOf(3,3,2,1,0,0,0,0,0), 2.5))
+    private var specialDsp by mutableStateOf(default48KProfile())
     private var independent19 by mutableStateOf(false)
+    private data class PlaybackDspConfig(val general: DspProfile, val special: DspProfile, val independent: Boolean)
+    @Volatile private var playbackDspConfig = PlaybackDspConfig(generalDsp, specialDsp, independent19)
+    private fun publishDspConfig() {
+        playbackDspConfig = PlaybackDspConfig(generalDsp, specialDsp, independent19)
+    }
     private var generalStats by mutableStateOf(DspStats())
     private var specialStats by mutableStateOf(DspStats())
 
     // Elecciones para los bloques 0x28; clave: índice del bloque en el TZX.
     private val selectChoices = mutableMapOf<Int, Int>()
+    private var pendingTape by mutableStateOf<TzxFile?>(null)
+    private var pendingName = ""
+    private var pendingResult: ((String?) -> Unit)? = null
     private var pendingSelectIndices by mutableStateOf<List<Int>>(emptyList())
     private var pendingSelectPosition by mutableIntStateOf(0)
 
@@ -225,6 +233,18 @@ class MainActivity : ComponentActivity() {
     private val loadExecutor = Executors.newSingleThreadExecutor()
     private var loading by mutableStateOf(false)
     private var loadToken = 0
+    private var loadFuture: java.util.concurrent.Future<*>? = null
+    private fun cancelLoad() {
+        if (!loading) return
+        loadToken++
+        loadFuture?.cancel(true)
+        loadFuture = null
+        loading = false
+        val callback = pendingResult
+        discardPending()
+        callback?.invoke("Load cancelled")
+        status = "Load cancelled"
+    }
     private var destroyed = false
 
     private fun prepareProgress(tzx: TzxFile, choices: Map<Int, Int>): PreparedTape {
@@ -239,6 +259,7 @@ class MainActivity : ComponentActivity() {
         val maxEntries = 500_000
 
         while (index < tzx.blocks.size) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
             if (order.size >= maxEntries) {
                 throw TzxFormatException("Too many TZX repetitions (limit: $maxEntries blocks)")
             }
@@ -307,6 +328,7 @@ class MainActivity : ComponentActivity() {
                     if (block.repetitions < 1) {
                         throw TzxFormatException("Invalid TZX loop repetition count")
                     }
+                    if (stack.size >= 64) throw TzxFormatException("Too many nested TZX loops (limit: 64)")
                     stack.addLast(LoopFrame(index + 1, block.repetitions))
                     index++
                 }
@@ -336,17 +358,26 @@ class MainActivity : ComponentActivity() {
         val blockSamples = LongArray(playbackOrder.size)
         val blockStarts = LongArray(playbackOrder.size + 1)
         var accumulated = 0L
+        val normalDurations = HashMap<Int, Long>()
+        val adjustedDurations = HashMap<Int, Long>()
         for (step in playbackOrder.indices) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
             blockStarts[step] = accumulated
             val blockIndex = playbackOrder[step]
             val samples = try {
-                PulseGenerator.calculateBlockSamples(
-                    PulseGenerator.effectivePlaybackBlock(tzx.blocks, playbackOrder, step), sampleRate = sampleRate
-                )
+                val original = tzx.blocks[blockIndex]
+                val effective = PulseGenerator.effectivePlaybackBlock(tzx.blocks, playbackOrder, step)
+                val cache = if (effective === original) normalDurations else adjustedDurations
+                cache.getOrPut(blockIndex) {
+                    PulseGenerator.calculateBlockSamples(effective, sampleRate = sampleRate)
+                }
             } catch (e: IllegalArgumentException) {
                 throw TzxFormatException("Invalid TZX block #${blockIndex + 1}: ${e.message ?: "Invalid parameters"}")
             }
             blockSamples[step] = samples
+            if (samples < 0L || samples > Long.MAX_VALUE - accumulated) {
+                throw TzxFormatException("TZX duration exceeds supported range")
+            }
             accumulated += samples
         }
         blockStarts[playbackOrder.size] = accumulated
@@ -379,14 +410,13 @@ class MainActivity : ComponentActivity() {
 
     private fun loadTape(uri: Uri) {
         unsupportedTapeMessage = null
-        stopAudio()
-        clearTape()
+        stopAudio(resetPosition = false)
         loading = true
         status = "Loading TZX..."
         val token = ++loadToken
-        loadExecutor.execute {
+        loadFuture = loadExecutor.submit {
             try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val bytes = contentResolver.openInputStream(uri)?.use { TzxParser.readBounded(it) }
                     ?: throw TzxFormatException("Could not open the file")
                 val tzx = TzxParser.parse(bytes)
                 val name = getFileName(uri)
@@ -394,19 +424,12 @@ class MainActivity : ComponentActivity() {
                 val prepared = if (indices.isEmpty()) prepareProgress(tzx, emptyMap()) else null
                 mainHandler.post {
                     if (!destroyed && token == loadToken) {
-                        loadedTzx = tzx
-                        fileName = name
-                        pendingSelectIndices = indices
-                        pendingSelectPosition = 0
-                        if (prepared != null) applyPrepared(prepared) else resetProgress()
-                        loading = false
-                        status = if (prepared != null) "TZX loaded successfully" else "Select the tape options"
+                        acceptCandidate(tzx, name, indices, prepared, null)
                     }
                 }
             } catch (e: Exception) {
                 mainHandler.post {
                     if (!destroyed && token == loadToken) {
-                        clearTape()
                         loading = false
                         status = if (e is UnsupportedTzxBlockException) {
                             unsupportedTapeMessage = e.message
@@ -418,27 +441,95 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun prepareSelectedTape(tzx: TzxFile) {
-        val choices = selectChoices.toMap()
-        val token = ++loadToken
+    private fun loadLibraryTape(bytes: ByteArray, entryName: String, onResult: (String?) -> Unit) {
+        if (loading || playing || paused || destroyed) {
+            onResult("Player is busy")
+            return
+        }
         loading = true
-        status = "Preparing tape..."
-        loadExecutor.execute {
+        val token = ++loadToken
+        loadFuture = loadExecutor.submit {
             try {
-                val prepared = prepareProgress(tzx, choices)
+                val name = entryName.substringAfterLast('/').substringAfterLast('\\')
+                val tzx = TzxParser.parse(bytes)
+                val indices = tzx.blocks.indices.filter { tzx.blocks[it] is TzxBlock.SelectBlock }
+                val prepared = if (indices.isEmpty()) prepareProgress(tzx, emptyMap()) else null
                 mainHandler.post {
                     if (!destroyed && token == loadToken) {
-                        applyPrepared(prepared)
-                        loading = false
-                        status = "TZX loaded successfully"
+                        acceptCandidate(tzx, name, indices, prepared, onResult)
                     }
                 }
             } catch (e: Exception) {
                 mainHandler.post {
                     if (!destroyed && token == loadToken) {
-                        clearTape()
+                        loading = false
+                        onResult(e.message ?: "Could not load TZX")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun discardPending() {
+        pendingTape = null
+        pendingName = ""
+        pendingResult = null
+        pendingSelectIndices = emptyList()
+        pendingSelectPosition = 0
+        selectChoices.clear()
+    }
+
+    private fun acceptCandidate(tzx: TzxFile, name: String, indices: List<Int>, prepared: PreparedTape?, callback: ((String?) -> Unit)?) {
+        if (prepared != null) {
+            commitCandidate(tzx, name, prepared)
+            callback?.invoke(null)
+        } else {
+            pendingTape = tzx
+            pendingName = name
+            pendingResult = callback
+            pendingSelectIndices = indices
+            pendingSelectPosition = 0
+            selectChoices.clear()
+            status = "Select the tape options"
+        }
+    }
+
+    private fun commitCandidate(tzx: TzxFile, name: String, prepared: PreparedTape) {
+        stopAudio()
+        clearTape()
+        discardPending()
+        unsupportedTapeMessage = null
+        loadedTzx = tzx
+        fileName = name
+        applyPrepared(prepared)
+        loading = false
+        status = "TZX loaded successfully"
+    }
+
+    private fun prepareSelectedTape(tzx: TzxFile) {
+        val choices = selectChoices.toMap()
+        val name = pendingName
+        val token = ++loadToken
+        loading = true
+        status = "Preparing tape..."
+        loadFuture = loadExecutor.submit {
+            try {
+                val prepared = prepareProgress(tzx, choices)
+                mainHandler.post {
+                    if (!destroyed && token == loadToken) {
+                        val callback = pendingResult
+                        commitCandidate(tzx, name, prepared)
+                        callback?.invoke(null)
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    if (!destroyed && token == loadToken) {
+                        val callback = pendingResult
+                        discardPending()
                         loading = false
                         status = "Error: ${e.message}"
+                        callback?.invoke(e.message ?: "Could not prepare TZX")
                     }
                 }
             }
@@ -849,21 +940,38 @@ class MainActivity : ComponentActivity() {
 
         startProgressUpdates(id)
 
-        val dsp = generalDsp.create(sampleRate)
-        val dsp19 = if (independent19) specialDsp.create(sampleRate) else dsp
+        publishDspConfig()
+        val initialConfig = playbackDspConfig
         generalStats = DspStats()
         specialStats = DspStats()
 
         audioThread = thread(name = "ZXAudio") {
 
             var lastStatsAt = 0L
+            var config = initialConfig
+            var dsp = config.general.create(sampleRate)
+            var dsp19 = if (config.independent) config.special.create(sampleRate) else dsp
             var activeDsp = dsp
+            var useSpecial = false
+            var accumulatedGeneral = DspStats()
+            var accumulatedSpecial = DspStats()
+            fun refreshDsp() {
+                val next = playbackDspConfig
+                if (next != config) {
+                    accumulatedGeneral += dsp.stats()
+                    if (dsp19 !== dsp) accumulatedSpecial += dsp19.stats()
+                    dsp = next.general.create(sampleRate)
+                    dsp19 = if (next.independent) next.special.create(sampleRate) else dsp
+                    config = next
+                    activeDsp = if (useSpecial) dsp19 else dsp
+                }
+            }
             fun publishStats(force: Boolean = false) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (!force && now - lastStatsAt < 200) return
                 lastStatsAt = now
-                val g = dsp.stats()
-                val sp = if (dsp19 !== dsp) dsp19.stats() else DspStats()
+                val g = accumulatedGeneral + dsp.stats()
+                val sp = accumulatedSpecial + (if (dsp19 !== dsp) dsp19.stats() else DspStats())
                 runOnUiThread {
                     if (sessionId == id) { generalStats = g; specialStats = sp }
                 }
@@ -1111,7 +1219,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        val selectedDsp = if (block is TzxBlock.GeneralizedData) dsp19 else dsp
+                        useSpecial = block is TzxBlock.GeneralizedData
+                        refreshDsp()
+                        val selectedDsp = if (useSpecial) dsp19 else dsp
                         if (selectedDsp !== activeDsp) {
                             selectedDsp.resetFilters()
                             activeDsp = selectedDsp
@@ -1125,6 +1235,7 @@ class MainActivity : ComponentActivity() {
 
                             if (!isSessionActive(id)) break
 
+                            refreshDsp()
                             val count =
                                 generator.fillBuffer(buffer)
 
@@ -1191,6 +1302,7 @@ class MainActivity : ComponentActivity() {
                             while (isSessionActive(id) && !generator.isFinished()) {
                                 waitWhilePaused(id)
                                 if (!isSessionActive(id)) break
+                                refreshDsp()
                                 val count = generator.fillBuffer(buffer)
                                 if (count <= 0) break
                                 activeDsp.process(buffer, count)
@@ -1393,7 +1505,7 @@ class MainActivity : ComponentActivity() {
                     stopAudio()
                     status = "Stopped - Start of tape"
                 }
-                SpectrumKey("PLAY", Color(0xFFA0F765), ready, activePlay, Modifier.weight(1f), dark) { playTzx() }
+                SpectrumKey("PLAY", Color(0xFF50CE37), ready, activePlay, Modifier.weight(1f), dark) { playTzx() }
                 SpectrumKey("PAUSE", Color(0xFFFFCF35), playing && !paused, activePause, Modifier.weight(1f), dark) { pauseAudio() }
                 SpectrumKey("NEXT", Color(0xFF45C6F2), ready, false, Modifier.weight(1f), dark) { skipBlock(1) }
             }
@@ -1423,10 +1535,10 @@ class MainActivity : ComponentActivity() {
                     .clip(shape).background(Brush.verticalGradient(listOf(
                         if (dark) {
                             if (active) accent.copy(alpha = 0.22f) else Color(0xFF343434)
-                        } else if (active) Color(0xFFE2F1D9) else Color(0xFFFAFAFA),
+                        } else if (active) { if (label == "PAUSE") Color(0xFFFFF4C2) else Color(0xFFE1F2D9) } else Color(0xFFFAFAFA),
                         if (dark) {
                             if (active) accent.copy(alpha = 0.10f) else Color(0xFF242424)
-                        } else if (active) Color(0xFFC9E4BB) else Color(0xFFDADADA))))
+                        } else if (active) { if (label == "PAUSE") Color(0xFFF4DC83) else Color(0xFFBBDDAA) } else Color(0xFFDADADA))))
                     .border(1.dp, if (active) keyAccent else if (dark) Color(0xFF505050) else Color(0xFFB5B5B5), shape),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -1470,9 +1582,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AudioSettingsDialog(onClose: () -> Unit) {
         var edit19 by remember { mutableStateOf(false) }
+        val editable = !playing || paused
         val profile = if (edit19) specialDsp else generalDsp
         val stats = if (edit19) specialStats else generalStats
-        fun update(value: DspProfile) { if (edit19) specialDsp = value else generalDsp = value }
+        fun update(value: DspProfile) { if (editable) { if (edit19) specialDsp = value else generalDsp = value; publishDspConfig() } }
         AlertDialog(
             onDismissRequest = onClose,
             title = { Text("Audio DSP") },
@@ -1483,15 +1596,15 @@ class MainActivity : ComponentActivity() {
                         FilterChip(selected = edit19, onClick = { edit19 = true }, label = { Text("Block 0x19") })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = independent19, enabled = !playing, onCheckedChange = { independent19 = it })
+                        Checkbox(checked = independent19, enabled = editable, onCheckedChange = { if (editable) { independent19 = it; publishDspConfig() } })
                         Text("Independent DSP for 0x19")
                     }
                     if (edit19 && !independent19) Text("Inactive: general profile is used.")
-                    if (playing) Text("Stop playback to change settings.")
+                    if (!editable) Text("Pause or stop playback to change settings.")
                     Text("Equalizer")
                     for (modes in listOf(listOf("Off", "48K Boost", "Custom"))) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (mode in modes) FilterChip(selected = profile.mode == mode, enabled = !playing,
+                            for (mode in modes) FilterChip(selected = profile.mode == mode, enabled = editable,
                                 onClick = {
                                     update(when (mode) {
                                         "48K Boost" -> default48KProfile()
@@ -1502,7 +1615,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Text("Preamp: ${profile.preamp} dB")
                     Slider(value = profile.preamp.toFloat(), valueRange = -12f..12f, steps = 23,
-                        enabled = !playing, onValueChange = { update(profile.copy(preamp = it.roundToInt())) })
+                        enabled = editable, onValueChange = { update(profile.copy(preamp = it.roundToInt())) })
                     Text("Band gains (individual, approximate combined response)")
                     AudioDsp.frequencies.forEachIndexed { index, hz ->
                         val db = if (profile.mode == "Off") 0 else profile.bands[index]
@@ -1511,25 +1624,25 @@ class MainActivity : ComponentActivity() {
                             Text("$db dB", style = MaterialTheme.typography.bodySmall)
                         }
                         Slider(value = db.toFloat(), valueRange = -12f..12f, steps = 23,
-                            enabled = !playing && profile.mode != "Off", onValueChange = { value ->
+                            enabled = editable && profile.mode != "Off", onValueChange = { value ->
                                 update(profile.copy(mode = "Custom", bands = profile.bands.toMutableList().apply { set(index, value.roundToInt()) }))
                             })
                     }
                     Text("Filter Q: %.3f".format(profile.q))
-                    Slider(value = profile.q.toFloat(), valueRange = 0.5f..5f, enabled = !playing,
+                    Slider(value = profile.q.toFloat(), valueRange = 0.5f..5f, enabled = editable,
                         onValueChange = { update(profile.copy(q = it.toDouble())) })
                     for (values in listOf(listOf(kotlin.math.sqrt(2.0), 2.0, 2.5), listOf(3.0, 4.0))) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (q in values) FilterChip(selected = profile.q == q, enabled = !playing,
+                            for (q in values) FilterChip(selected = profile.q == q, enabled = editable,
                                 onClick = { update(profile.copy(q = q)) }, label = { Text("%.3f".format(q)) })
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = profile.limiter, enabled = !playing, onCheckedChange = { update(profile.copy(limiter = it)) })
+                        Checkbox(checked = profile.limiter, enabled = editable, onCheckedChange = { update(profile.copy(limiter = it)) })
                         Text("Soft peak limiter")
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = profile.silence, enabled = !playing, onCheckedChange = { update(profile.copy(silence = it)) })
+                        Checkbox(checked = profile.silence, enabled = editable, onCheckedChange = { update(profile.copy(silence = it)) })
                         Text("Preserve digital silence")
                     }
                     HorizontalDivider()
@@ -1539,7 +1652,7 @@ class MainActivity : ComponentActivity() {
                     LinearProgressIndicator(progress = { (stats.percent / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
                 }
             },
-            dismissButton = { TextButton(enabled = !playing, onClick = { update(DspProfile()) }) { Text("RESET") } },
+            dismissButton = { TextButton(enabled = editable, onClick = { update(DspProfile()) }) { Text("RESET") } },
             confirmButton = { TextButton(onClick = onClose) { Text("CLOSE") } }
         )
     }
@@ -1591,7 +1704,9 @@ class MainActivity : ComponentActivity() {
                                     Text("Project: juanpuertolla")
                                     Text("Kotlin · Jetpack Compose")
                                     Text("PCM Mono · $sampleRate Hz · 16 bits")
-                                    Text("Thanks to the authors of the TZX specification, Gerton Lunter for WinZ80, and the ZX Spectrum preservation community.")
+                                    Text("Thanks to the authors of the TZX specification, Gerton Lunter for WinZ80, ZXInfo, ZXDB, Spectrum Computing, and the ZX Spectrum preservation community.")
+                                    Text("Free for personal, non-commercial use only. Modified versions may not be distributed without prior written permission. Third-party content retains its own rights.")
+                                    TextButton(onClick = { openHelpLink("$repository/blob/master/LICENSE") }) { Text("Personal Use License") }
                                 }
                                 2 -> {
                                     TextButton(onClick = { openHelpLink(repository) }) { Text("Project repository") }
@@ -1674,9 +1789,33 @@ class MainActivity : ComponentActivity() {
             var darkOverride by remember { mutableStateOf<Boolean?>(null) }
             val dark = darkOverride ?: systemDark
 
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme(background = Color.White, surface = Color.White)) {
+            val sinclairScheme = if (dark) darkColorScheme(
+                primary = Color(0xFFE48689), onPrimary = Color(0xFF481015),
+                primaryContainer = Color(0xFF642329), onPrimaryContainer = Color(0xFFFFDADB),
+                secondary = Color(0xFFE4B5B6), onSecondary = Color(0xFF4A2023),
+                secondaryContainer = Color(0xFF50272A), onSecondaryContainer = Color(0xFFF5DCDD),
+                tertiary = Color(0xFFDCA4A8), onTertiary = Color(0xFF482024),
+                tertiaryContainer = Color(0xFF5A292D), onTertiaryContainer = Color(0xFFF8D9DB),
+                surfaceTint = Color(0xFFE48689), inversePrimary = Color(0xFF8C2026),
+                surfaceVariant = Color(0xFF4D3D3E), onSurfaceVariant = Color(0xFFDEC4C5)
+            ) else lightColorScheme(
+                primary = Color(0xFF8C2026), onPrimary = Color.White,
+                primaryContainer = Color(0xFFFFDADB), onPrimaryContainer = Color(0xFF481015),
+                secondary = Color(0xFF85464A), onSecondary = Color.White,
+                secondaryContainer = Color(0xFFF1D9DA), onSecondaryContainer = Color(0xFF4A2023),
+                tertiary = Color(0xFF88484D), onTertiary = Color.White,
+                tertiaryContainer = Color(0xFFF4DADB), onTertiaryContainer = Color(0xFF482024),
+                surfaceTint = Color(0xFF8C2026), inversePrimary = Color(0xFFE48689),
+                surfaceVariant = Color(0xFFF0E2E2), onSurfaceVariant = Color(0xFF4D3D3E),
+                background = Color.White, surface = Color.White
+            )
+            MaterialTheme(colorScheme = sinclairScheme) {
                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
 
+                    var showLibrary by remember { mutableStateOf(false) }
+                    var favoritesOnly by remember { mutableStateOf(false) }
+                    val favorites = remember { ZxFavorites(this@MainActivity) }
+                    val libraryCache = remember { ZxLibraryCache() }
                     var showHelp by remember { mutableStateOf(false) }
                     if (showHelp) HelpDialog(onClose = { showHelp = false })
                     var showAudioSettings by remember { mutableStateOf(false) }
@@ -1759,11 +1898,11 @@ class MainActivity : ComponentActivity() {
                     // Mostrar las opciones TZX 0x28 antes de calcular el recorrido.
                     val selectionIndex = pendingSelectIndices.getOrNull(pendingSelectPosition)
                     val selectionBlock = selectionIndex?.let { idx ->
-                        loadedTzx?.blocks?.getOrNull(idx) as? TzxBlock.SelectBlock
+                        pendingTape?.blocks?.getOrNull(idx) as? TzxBlock.SelectBlock
                     }
                     if (selectionIndex != null && selectionBlock != null) {
                         AlertDialog(
-                            onDismissRequest = { /* Elección obligatoria */ },
+                            onDismissRequest = ::cancelLoad,
                             title = { Text("TZX selection · block ${selectionIndex + 1}") },
                             text = {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1776,7 +1915,7 @@ class MainActivity : ComponentActivity() {
                                                 } else {
                                                     pendingSelectIndices = emptyList()
                                                     pendingSelectPosition = 0
-                                                    loadedTzx?.let { prepareSelectedTape(it) }
+                                                    pendingTape?.let { prepareSelectedTape(it) }
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()
@@ -1786,10 +1925,14 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                            confirmButton = {}
+                            confirmButton = {},
+                            dismissButton = { TextButton(onClick = ::cancelLoad) { Text("CANCEL") } }
                         )
                     }
 
+                    if (showLibrary) {
+                        ZxLibraryScreen(favorites = favorites, favoritesOnly = favoritesOnly, cache = libraryCache, onClose = { showLibrary = false }, onCancelLoad = ::cancelLoad, onLoad = ::loadLibraryTape)
+                    } else
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1813,18 +1956,48 @@ class MainActivity : ComponentActivity() {
                             }
                             Text(
                                 "ZX TAPE PLAYER",
-                                modifier = Modifier.align(Alignment.Center).padding(start = 40.dp, end = 80.dp),
+                                modifier = Modifier.align(Alignment.Center).padding(start = 80.dp, end = 40.dp),
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             IconButton(
                                 onClick = { darkOverride = !dark },
-                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp)
+                                modifier = Modifier.align(Alignment.CenterStart).padding(start = 40.dp)
                                     .size(40.dp)
                                     .semantics { contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode" }
                             ) {
-                                Text(if (dark) "☀" else "☾", fontSize = 23.sp)
+                                Box(
+                                    modifier = Modifier.size(32.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color.Black),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (dark) {
+                                        Canvas(modifier = Modifier.size(23.dp)) {
+                                            val yellow = Color(0xFFFFD600)
+                                            val r = size.minDimension / 2f
+                                            drawCircle(yellow, radius = r * 0.48f)
+                                            repeat(8) { i ->
+                                                val angle = i * Math.PI / 4.0
+                                                val x = kotlin.math.cos(angle).toFloat()
+                                                val y = kotlin.math.sin(angle).toFloat()
+                                                drawLine(yellow,
+                                                    center + Offset(x * r * 0.66f, y * r * 0.66f),
+                                                    center + Offset(x * r * 0.92f, y * r * 0.92f),
+                                                    strokeWidth = r * 0.13f,
+                                                    cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                            }
+                                        }
+                                    } else {
+                                        Canvas(modifier = Modifier.size(26.dp)) {
+                                            val r = size.minDimension / 2f
+                                            drawCircle(Color.White, radius = r * 0.88f)
+                                            drawCircle(Color.Black, radius = r * 0.79f,
+                                                center = center + Offset(r * 0.42f, -r * 0.40f))
+                                        }
+                                    }
+                                }
                             }
                             IconButton(
                                 onClick = { showAudioSettings = true },
@@ -1874,6 +2047,7 @@ class MainActivity : ComponentActivity() {
                             Text("Spectrum: ${if (mode48K) "48K" else "128K"}")
                             Switch(
                                 checked = mode48K,
+                                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFFB52B32), checkedThumbColor = Color.White, uncheckedThumbColor = Color(0xFFB52B32), uncheckedBorderColor = Color(0xFFB52B32)),
                                 onCheckedChange = { mode48K = it },
                                 enabled = !playing
                             )
@@ -1881,19 +2055,22 @@ class MainActivity : ComponentActivity() {
 
                         Spacer(Modifier.height(12.dp))
 
-                        Button(
-                            enabled = !loading,
-                            onClick = {
-                                filePicker.launch(
-                                    arrayOf("*/*")
-                                )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Button(modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), enabled = !loading, onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                                Text(if (loading) "LOADING..." else "OPEN TZX", style = MaterialTheme.typography.labelSmall)
                             }
-                        ) {
-
-                            Text(if (loading) "LOADING..." else "OPEN TZX")
+                            Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), enabled = !loading && !playing && !paused, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), onClick = { favoritesOnly = false; showLibrary = true }) {
+                                Text("ZX LIBRARY", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Button(modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), enabled = !loading && !playing && !paused, onClick = { favoritesOnly = true; showLibrary = true }) {
+                                Text("FAVORITES", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
 
-                        if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        if (loading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            TextButton(onClick = ::cancelLoad) { Text("CANCEL") }
+                        }
                         Spacer(
                             Modifier.height(8.dp)
                         )
@@ -1924,6 +2101,8 @@ class MainActivity : ComponentActivity() {
 
                         LinearProgressIndicator(
                             progress = { tapeProgress },
+                            color = Color(0xFFB52B32),
+                            trackColor = if (dark) Color(0xFF50272A) else Color(0xFFF1D9DA),
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -1951,6 +2130,8 @@ class MainActivity : ComponentActivity() {
 
                         LinearProgressIndicator(
                             progress = { blockProgress },
+                            color = Color(0xFFB52B32),
+                            trackColor = if (dark) Color(0xFF50272A) else Color(0xFFF1D9DA),
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -1996,7 +2177,7 @@ class MainActivity : ComponentActivity() {
                             loadedTzx?.blocks.orEmpty().filterIsInstance<TzxBlock.HardwareInfo>()
                         }
                         if (archiveBlocks.isNotEmpty() || hardwareBlocks.isNotEmpty()) {
-                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            ElevatedCard(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer)) {
                                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                                     Text("Game Info", style = MaterialTheme.typography.titleSmall)
                                     val scroll = key(loadedTzx) { rememberScrollState() }
@@ -2096,6 +2277,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         destroyed = true
         loadToken++
+        loadFuture?.cancel(true)
         loadExecutor.shutdownNow()
         if (receiverRegistered) {
             unregisterReceiver(noisyReceiver)

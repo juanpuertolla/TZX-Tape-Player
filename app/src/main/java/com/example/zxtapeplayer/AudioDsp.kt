@@ -9,6 +9,7 @@ internal data class DspProfile(val mode: String = "Off", val preamp: Int = 0,
     fun create(rate: Int) = AudioDsp(rate, preamp, if (mode == "Off") List(9) { 0 } else bands, q, limiter, silence)
 }
 internal data class DspStats(val samples: Long = 0, val clipped: Long = 0, val peak: Double = 0.0) {
+    operator fun plus(other: DspStats) = DspStats(samples + other.samples, clipped + other.clipped, max(peak, other.peak))
     val percent get() = if (samples == 0L) 0.0 else 100.0 * clipped / samples
     val dbfs get() = if (peak == 0.0) "—" else "%.1f".format(20 * log10(peak / 32767.0))
 }

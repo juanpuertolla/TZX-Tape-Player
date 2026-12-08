@@ -3,7 +3,7 @@
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Language](https://img.shields.io/badge/language-Kotlin-purple)
 ![Audio](https://img.shields.io/badge/audio-48%20kHz%20PCM-blue)
-![Version](https://img.shields.io/badge/version-1.1.0-green)
+![Version](https://img.shields.io/badge/version-1.2.0-red)
 
 **An Android TZX tape player designed for real ZX Spectrum computers.**
 
@@ -22,6 +22,14 @@ TZX Tape Player converts TZX tape images into audio that can be played directly 
 
 When a tape contains a stop instruction, resume playback when the computer is ready. If loading fails, use the Audio DSP menu to adjust the signal.
 
+## ZX Library and favorites
+
+Select **ZX LIBRARY** to browse the ZXInfo catalog by letter or search by title. Open a game to view its metadata, running screenshot (when available), and available TZX editions. Select **LOAD TZX** to download a tape; if a ZIP contains multiple TZX files, choose the desired file. The tape is prepared before playback; press PLAY when ready.
+
+Use **FAVORITE** to save a game and **FAVORITES** to access saved entries, including offline. Downloads require Internet access and saved tape availability is checked again before downloading. Catalog results are cached temporarily. Cancel a download or tape preparation to retain the previous tape.
+
+The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Computing. It filters for available, non-adult entries with supported download paths. Availability does not imply permission to redistribute a game. External services and content remain subject to their own terms and rights. Catalog access may be unavailable or change over time.
+
 ## Features
 
 - 48,000 Hz, 16-bit mono PCM audio output.
@@ -38,7 +46,9 @@ When a tape contains a stop instruction, resume playback when the computer is re
 - Device-independent nine-band DSP equalizer, adjustable preamp and filter Q.
 - Optional independent DSP profile for Generalized Data (0x19), soft peak limiter, digital silence preservation and signal monitoring.
 - Background tape preparation, audio focus and audio disconnection handling.
-- Light and dark themes.
+- Light and dark themes with a Sinclair-inspired red palette, pink favorite action and red/green/yellow transport controls.
+- ZXInfo library, title search, persistent favorites and cancellable TZX/ZIP downloads.
+- DSP settings can be changed while stopped or paused; clipping statistics accumulate across filter changes within a playback session.
 - Integrated offline help, README, About and GitHub links.
 - Automatic end-of-data pulse termination before zero-duration tape stops and at the end of the tape.
 - ZX Spectrum-inspired playback controls with animated mechanical buttons.
@@ -81,11 +91,11 @@ Obsolete historical blocks (`0x16`, `0x17`, `0x34` and `0x40`) are not supported
 
 The 48K Boost preset has been successfully tested on a real **ZX Spectrum 48K+** using the following Android devices across project versions:
 
-| Device                             | Result |
-|------------------------------------|--------|
-| Samsung Galaxy S4 (LineageOS 18.0) | Passed |
-| Samsung Galaxy S7 (Android 8.0)    | Passed |
-| Samsung Galaxy A15 (Android 17)    | Passed |
+| Device                             | Result                                                    |
+|------------------------------------|-----------------------------------------------------------|
+| Samsung Galaxy S4 (LineageOS 18.0) | Passed; +6 to +8 dB preamp required for tested 0x19 loads |
+| Samsung Galaxy S7 (Android 8.0)    | Passed                                                    |
+| Samsung Galaxy A15 (Android 17)    | Passed                                                    |
 
 The following games have been reported to load successfully on the real ZX Spectrum 48K+:
 
@@ -100,6 +110,32 @@ The following games have been reported to load successfully on the real ZX Spect
 | Basil                   | Generalized Data (0x19)    | Passed |
 | Twister                 | Generalized Data (0x19)    | Passed |
 
+### Additional turbo loading tests (v1.2.0)
+
+All game loading tests documented in this section were performed on a real **ZX Spectrum 48K+**, not an emulator. The following additional turbo-loading tape images loaded successfully during v1.2.0 testing. Filenames are retained to identify the tested images.
+
+| Tested TZX file                                      | Result |
+|------------------------------------------------------|--------|
+| `Samurai_Warrior_-_The_Battles_of_Usaji_Yojimbo.TZX` | Passed |
+| `Savage.TZX`                                         | Passed |
+| `Sentinel,_The.TZX`                                  | Passed |
+| `Shadow_Skimmer.TZX`                                 | Passed |
+| `Sir_Fred.TZX`                                       | Passed |
+| `Skull_&_Crossbones.TZX`                             | Passed |
+| `Soldier_of_Fortune.TZX`                             | Passed |
+| `Stainless_Steel.TZX`                                | Passed |
+| `Strider.TZX`                                        | Passed |
+| `Taipan.TZX`                                         | Passed |
+| `Target_-_Renegade_(48K).TZX`                        | Passed |
+| `Three_Weeks_In_Paradise-48k.TZX`                    | Passed |
+| `Thunder_Blade.TZX`                                  | Passed |
+| `Thundercats.TZX`                                    | Passed |
+| `Total_Eclipse.TZX`                                  | Passed |
+| `Tres_Luces_de_Glaurung,_Las.TZX`                    | Passed |
+| `Typhoon.TZX`                                        | Passed |
+| `Vindicator,_The.TZX`                                | Passed |
+| `Way_of_the_Tiger.TZX`                               | Passed |
+
 These results apply to the tested tape images and devices and do not guarantee compatibility with every tape image or Android device.
 
 Playback at 48 kHz has been successfully tested on real ZX Spectrum 48K+ hardware, including Twister in CSW Recording (0x18) format. Dedicated CSW Z-RLE playback testing remains pending.
@@ -108,7 +144,7 @@ An Android AudioFlinger diagnostic confirmed matching 48 kHz playback and mixer 
 
 ## End-of-data signal termination
 
-Version 1.0.1 introduced automatic end-of-data termination with a 1 ms effective pause. Version 1.1.0 increases this to 1000 ms to data blocks with no internal pause when they are followed by a zero-duration tape stop (0x20) or the end of the tape.
+Version 1.0.1 introduced automatic end-of-data termination with a 1 ms effective pause. Version 1.1.0 increases this to 1000 ms for data blocks with no internal pause when they are followed by a zero-duration tape stop (0x20) or the end of the tape.
 
 This correction applies to:
 
@@ -134,7 +170,13 @@ The default **48K Boost** preset uses +4 dB preamp, Q = 2.5, +8 dB at 63, 125 an
 - Off: disables the equalizer bands; preamp and other DSP options remain independent.
 - 48K Boost: restores the optimized preset.
 - Custom: manually adjust nine bands, preamp and Q.
-- Independent DSP for 0x19: optionally use a separate profile for Generalized Data blocks. Disabled by default.
+- Independent DSP for 0x19: optionally use a separate profile for Generalized Data blocks. Disabled by default; its initial settings match the 48K Boost preset.
+
+### Troubleshooting turbo and 0x19 loads
+
+Analog audio output varies between Android devices. During v1.2.0 testing, the Samsung Galaxy S4 (LineageOS 18.0) required +6 to +8 dB preamp for successful Generalized Data (0x19) loads. This is a device-specific observation, not a universal recommendation.
+
+If a turbo or 0x19 load fails, start with 48K Boost (+4 dB) and adjust the preamp in 1 dB increments, retrying the load after each change. Keep the equalizer unchanged initially and monitor clipping; reduce gain if clipping increases or loading becomes less reliable. Use the lowest gain that loads reliably. For 0x19-specific problems, enable Independent DSP for 0x19 to adjust that profile without affecting other blocks.
 
 DSP processing does not resample the signal or change the number of generated samples. Filter response and analog output can still affect detected pulse edges. Signal monitoring reports peak level and samples exceeding full scale before limiting.
 
@@ -174,18 +216,27 @@ Release signing requires your own signing configuration and private key. Never c
 | `AudioDsp.kt`       | PCM equalization, gain, limiting and signal monitoring |
 | `MainActivity.kt`   | Playback control, audio output and user interface      |
 
+| `ZxInfoClient.kt` | ZXInfo catalog queries and availability checks |
+| `ZxLibraryScreen.kt`, `ZxGameDetail.kt` | Library and game detail UI |
+| `ZxFavorites.kt`, `ZxLibraryCache.kt` | Persistent favorites and bounded catalog cache |
+| `TzxDownloader.kt`, `ZxRequest.kt` | Bounded downloads, cancellation and request deadlines |
+
+## License
+
+Free of charge for private, personal, non-commercial use only. Personal modifications are permitted; distributing modified versions requires prior written permission. Commercial, corporate, business, institutional and professional use is prohibited. See [LICENSE](https://github.com/juanpuertolla/TZX-Tape-Player/blob/master/LICENSE) for the complete terms. Third-party rights and earlier valid license grants are unaffected.
+
 ## Format reference
 
 - [TZX file format specification (version 1.20)](https://k1.spdns.de/Develop/Projects/zasm/Info/TZX%20format.html)
 
 ## Project status
 
-Version documented: **v1.1.0**.
+Version documented: **v1.2.0**.
 
 This project prioritizes faithful tape reproduction on real ZX Spectrum hardware. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, Android device and Spectrum model, and the observed behavior.
 
 ## Acknowledgements
 
-Thanks to the authors of the TZX specification and the ZX Spectrum preservation community.
+Thanks to the authors of the TZX specification, Gerton Lunter for WinZ80, [ZXInfo](https://zxinfo.dk/), [ZXDB](https://github.com/zxdb/ZXDB), [Spectrum Computing](https://spectrumcomputing.co.uk/) and the ZX Spectrum preservation community. Catalog metadata, screenshots and tape images are supplied by external services; this project is not affiliated with or endorsed by them.
 
 ZX Spectrum and game names belong to their respective owners. This project is not affiliated with the original hardware or software publishers.

@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.2.0
+
+### Added
+
+- ZXInfo v5 library with alphabetical browsing, title search, game details and running screenshots.
+- Persistent favorites with offline listing and availability checks before downloading.
+- Direct TZX and multi-TZX ZIP downloads with cancellation and file selection.
+- Personal Use License for this release.
+
+### Changed
+
+- Allow DSP adjustments while stopped or paused and retain session clipping statistics.
+- Initialize the optional independent 0x19 DSP profile with the same settings as 48K Boost.
+- Document Galaxy S4 preamp requirements and 1 dB gain adjustments for turbo and 0x19 troubleshooting.
+- Sinclair-inspired red theme, pink favorite action, classic transport colors and crisp screenshot scaling.
+
+### Fixed
+
+- Bound parser resources, playback expansion, catalog cache and download sizes.
+- Cache duration calculations and check accumulated durations.
+- Cancel stale requests and preparation tasks; enforce request deadlines.
+- Recover valid favorite records and unify download path validation.
+- Stream ZIP extraction, discard non-TZX entries without retaining them, and preserve the previous tape until selection and preparation succeed.
+- Improve download error reporting.
+
 ## v1.1.0
 
 ### Changed
