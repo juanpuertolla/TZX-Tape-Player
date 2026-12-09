@@ -8,7 +8,9 @@ import javax.net.ssl.HttpsURLConnection
 import java.util.Locale
 
 data class ZxTape(val path: String, val size: Long, val release: Int, val comments: String?)
-data class ZxGame(val id: String, val title: String, val year: Int?, val machine: String?, val tapes: List<ZxTape>, val publisher: String?, val authors: String?, val genre: String?, val runningScreen: String?)
+data class ZxGame(val id: String, val title: String, val year: Int?, val machine: String?, val tapes: List<ZxTape>, val publisher: String?, val authors: String?, val genre: String?, val runningScreen: String?, val distributionDenied: Boolean = false) {
+    val canLoad: Boolean get() = !distributionDenied && tapes.isNotEmpty()
+}
 data class ZxPage(val games: List<ZxGame>, val total: Int, val rawCount: Int)
 
 object ZxInfoClient {
@@ -33,6 +35,7 @@ object ZxInfoClient {
         // Use the already supported search response format; match the exact entry ID.
         val current = search(game.title, request).firstOrNull { it.id == game.id }
             ?: throw IOException("Game is no longer available in ZXInfo")
+        if (current.distributionDenied) throw IOException("Distribution denied")
         return current.tapes.firstOrNull { it.path == tape.path }
             ?: throw IOException("Tape is no longer available. Open the game again from ZX Library.")
     }
@@ -61,18 +64,19 @@ object ZxInfoClient {
         val entries = hits.getJSONArray("hits")
         val games = entries.objects().mapNotNull { hit ->
             val source = hit.getJSONObject("_source")
-            if (!source.optString("availability").equals("Available", true) || source.optInt("xrated", -1) != 0) return@mapNotNull null
-            val tapes = source.optJSONArray("releases").objects().flatMap { release ->
+            val availability = source.optString("availability")
+            val denied = availability.equals("Distribution denied", true)
+            if ((!availability.equals("Available", true) && !denied) || source.optInt("xrated", -1) != 0) return@mapNotNull null
+            val tapes = if (denied) emptyList() else source.optJSONArray("releases").objects().flatMap { release ->
                 release.optJSONArray("files").objects().mapNotNull { file ->
                     val path = file.optString("path")
                     if (!TzxDownloader.isAllowedPath(path)) null
                     else ZxTape(path, file.optLong("size", -1), release.optInt("releaseSeq"), file.stringOrNull("comments"))
                 }
             }.distinctBy { it.path }
-            if (tapes.isEmpty()) return@mapNotNull null
             fun imagePath(items: List<JSONObject>, type: String, key: String): String? = items.filter { it.optString("type") == type }.mapNotNull { it.stringOrNull(key) }.firstOrNull { it.startsWith("/") && !it.startsWith("//") && !it.contains("/denied/", true) && it.substringAfterLast('.').lowercase(Locale.ROOT) in listOf("png", "gif", "jpg", "jpeg", "webp") }
             val screens = source.optJSONArray("screens").objects()
-            ZxGame(hit.getString("_id"), source.getString("title"), source.optInt("originalYearOfRelease", -1).takeIf { it > 0 }, source.stringOrNull("machineType"), tapes, source.optJSONArray("publishers").objects().mapNotNull { it.stringOrNull("name") }.distinct().joinToString(" / ").takeIf { it.isNotBlank() }, source.optJSONArray("authors").objects().mapNotNull { it.stringOrNull("name") }.distinct().joinToString(" / ").takeIf { it.isNotBlank() }, source.stringOrNull("genre"), imagePath(screens, "Running screen", "url"))
+            ZxGame(hit.getString("_id"), source.getString("title"), source.optInt("originalYearOfRelease", -1).takeIf { it > 0 }, source.stringOrNull("machineType"), tapes, source.optJSONArray("publishers").objects().mapNotNull { it.stringOrNull("name") }.distinct().joinToString(" / ").takeIf { it.isNotBlank() }, source.optJSONArray("authors").objects().mapNotNull { it.stringOrNull("name") }.distinct().joinToString(" / ").takeIf { it.isNotBlank() }, source.stringOrNull("genre"), imagePath(screens, "Running screen", "url"), denied)
         }
         return ZxPage(games, hits.getJSONObject("total").getInt("value"), entries.length())
     }

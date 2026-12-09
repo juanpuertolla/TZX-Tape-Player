@@ -120,7 +120,7 @@ fun ZxGameDetail(game: ZxGame, favorite: Boolean, onFavorite: () -> Unit, canCan
                     }
                 }
                 HorizontalDivider()
-                Text("Available tapes", style = MaterialTheme.typography.titleMedium)
+                if (game.canLoad) Text("Available tapes", style = MaterialTheme.typography.titleMedium)
                 game.tapes.forEachIndexed { index, item ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = tape == index, onClick = { tape = index }, enabled = !downloading)
@@ -134,7 +134,7 @@ fun ZxGameDetail(game: ZxGame, favorite: Boolean, onFavorite: () -> Unit, canCan
         }
         if (downloading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), onClick = { game.tapes.getOrNull(tape)?.let(onLoad) }, enabled = !downloading && game.tapes.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { if (!downloading) {
+        Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), onClick = { game.tapes.getOrNull(tape)?.let(onLoad) }, enabled = !downloading && game.canLoad, modifier = Modifier.fillMaxWidth()) { if (!downloading) {
             androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
                 val w = size.width; val h = size.height
                 drawRoundRect(Color.White, topLeft = androidx.compose.ui.geometry.Offset(1f, h * .18f), size = androidx.compose.ui.geometry.Size(w - 2f, h * .64f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
@@ -145,6 +145,7 @@ fun ZxGameDetail(game: ZxGame, favorite: Boolean, onFavorite: () -> Unit, canCan
             Spacer(Modifier.width(6.dp))
         }
         Text(if (downloading) "Loading TZX…" else "LOAD TZX") }
+        if (!game.canLoad) Text(if (game.distributionDenied) "Distribution denied" else "No TZX available", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         if (canCancel) TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("CANCEL") }
         Button(onClick = onFavorite, enabled = !downloading, shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF69B4), contentColor = Color(0xFF351027)), modifier = Modifier.fillMaxWidth()) { Text(if (favorite) "♥  REMOVE FAVORITE" else "♡  FAVORITE") }
     }

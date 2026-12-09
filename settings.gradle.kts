@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ZX Tape Player"
+rootProject.name = "TZX Tape Player"
 include(":app")

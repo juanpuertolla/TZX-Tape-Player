@@ -90,7 +90,8 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
     }
     val listState = key(letter, search) { rememberLazyListState() }
     selected?.let { game ->
-        ZxGameDetail(game, favorite = favorites.contains(game.id), onFavorite = { favorites.toggle(game) }, canCancel = downloading && choices.isEmpty(), onCancel = { cancelDownload() }, onBack = { selected = null; downloadError = null }, downloading = downloading, error = downloadError, onLoad = { tape ->
+        ZxGameDetail(game, favorite = favorites.contains(game.id), onFavorite = { favorites.toggle(game) }, canCancel = downloading && choices.isEmpty(), onCancel = { cancelDownload() }, onBack = { selected = null; downloadError = null }, downloading = downloading, error = downloadError, onLoad = load@{ tape ->
+            if (!game.canLoad || tape !in game.tapes) return@load
             downloading = true
             downloadError = null
             val active = ZxRequest()
@@ -98,7 +99,7 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
             job = scope.launch {
                 try {
                     val entries = withContext(Dispatchers.IO) { active.use {
-                        val verified = if (favoritesOnly || favorites.contains(game.id)) ZxInfoClient.currentTape(game, tape, it) else tape
+                        val verified = ZxInfoClient.currentTape(game, tape, it)
                         TzxDownloader.download(verified, it)
                     } }
                     if (request !== active) return@launch
@@ -151,7 +152,7 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
             busy -> { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Scanning ZXInfo…", Modifier.padding(12.dp)) }
             error != null -> { Text(error.orEmpty(), Modifier.padding(12.dp)); Button(onClick = { retry++ }) { Text("Retry") } }
             else -> {
-                Text("${if (favoritesOnly) "Favorites" else if (search.isNotBlank()) search else letter} — ${visibleGames.size} TZX games", Modifier.padding(vertical = 10.dp))
+                Text("${if (favoritesOnly) "Favorites" else if (search.isNotBlank()) search else letter} — ${visibleGames.size} games", Modifier.padding(vertical = 10.dp))
                 key(letter, search) {
                     LazyColumn(Modifier.weight(1f), state = listState) {
                         items(visibleGames, key = { it.id }) { game ->
