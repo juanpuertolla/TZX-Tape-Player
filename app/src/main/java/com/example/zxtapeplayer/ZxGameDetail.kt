@@ -44,7 +44,7 @@ private object ZxImages {
                 connection.connectTimeout = 8000
                 connection.readTimeout = 12000
                 connection.instanceFollowRedirects = false
-                connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.3.0")
+                connection.setRequestProperty("User-Agent", "ZX-Spectrum-Tape-Player/1.4.0")
                 try {
                     request.attach(connection)
                     if (connection.responseCode != 200) continue
@@ -109,52 +109,53 @@ fun ZxGameDetail(game: ZxGame, favorite: Boolean, onFavorite: () -> Unit, canCan
             Spacer(Modifier.weight(1f))
             Text("ZXInfo", style = MaterialTheme.typography.labelSmall)
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(game.title, style = MaterialTheme.typography.titleLarge)
-                Text("${game.year ?: "Unknown year"} · ${game.publisher ?: "Unknown publisher"}", style = MaterialTheme.typography.bodySmall)
-                ZxPicture(game.runningScreen, "Running screen", Modifier.fillMaxWidth())
-                HorizontalDivider()
-                listOf("Title" to game.title, "Year" to game.year?.toString(), "Publisher" to game.publisher, "Authors" to game.authors, "Genre" to game.genre, "Machine" to game.machine).forEach { (label, value) ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(label, Modifier.weight(0.35f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (value != null && (label == "Publisher" || label == "Authors")) {
-                            Column(Modifier.weight(0.65f), horizontalAlignment = Alignment.End) {
-                                value.split(" / ").filter { it.isNotBlank() }.forEach { name ->
-                                    Text(name, Modifier.clickable(enabled = !downloading) { onCredit(name, label == "Authors") }.padding(vertical = 5.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline, textAlign = TextAlign.End)
-                                }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(game.title, style = MaterialTheme.typography.titleLarge)
+            Text("${game.year ?: "Unknown year"} · ${game.publisher ?: "Unknown publisher"}", style = MaterialTheme.typography.bodySmall)
+            ZxPicture(game.runningScreen, "Running screen", Modifier.fillMaxWidth())
+            HorizontalDivider()
+            listOf("Title" to game.title, "Year" to game.year?.toString(), "Publisher" to game.publisher, "Authors" to game.authors, "Genre" to game.genre, "Machine" to game.machine).forEach { (label, value) ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(label, Modifier.weight(0.35f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (value != null && (label == "Publisher" || label == "Authors")) {
+                        Column(Modifier.weight(0.65f), horizontalAlignment = Alignment.End) {
+                            value.split(" / ").filter { it.isNotBlank() }.forEach { name ->
+                                Text(name, Modifier.clickable(enabled = !downloading) { onCredit(name, label == "Authors") }.padding(vertical = 5.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline, textAlign = TextAlign.End)
                             }
-                        } else Text(value ?: "Unknown", Modifier.weight(0.65f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End)
-                    }
-                }
-                HorizontalDivider()
-                if (game.canLoad) Text("Available tapes", style = MaterialTheme.typography.titleMedium)
-                game.tapes.forEachIndexed { index, item ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = tape == index, onClick = { tape = index }, enabled = !downloading)
-                        Column(Modifier.weight(1f)) {
-                            Text(if (item.release == 0) "Original release" else "Release ${item.release}")
-                            Text(item.path.substringAfterLast('/'), style = MaterialTheme.typography.bodySmall)
                         }
+                    } else Text(value ?: "Unknown", Modifier.weight(0.65f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End)
+                }
+            }
+            HorizontalDivider()
+            if (game.canLoad) Text("Available tapes", style = MaterialTheme.typography.titleMedium)
+            game.tapes.forEachIndexed { index, item ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = tape == index, onClick = { tape = index }, enabled = !downloading)
+                    Column(Modifier.weight(1f)) {
+                        Text(if (item.release == 0) "Original release" else "Release ${item.release}")
+                        Text(item.path.substringAfterLast('/'), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
-        }
-        if (downloading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), onClick = { game.tapes.getOrNull(tape)?.let(onLoad) }, enabled = !downloading && game.canLoad, modifier = Modifier.fillMaxWidth()) { if (!downloading) {
-            androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
-                val w = size.width; val h = size.height
-                drawRoundRect(Color.White, topLeft = androidx.compose.ui.geometry.Offset(1f, h * .18f), size = androidx.compose.ui.geometry.Size(w - 2f, h * .64f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
-                drawCircle(Color.White, w * .10f, androidx.compose.ui.geometry.Offset(w * .30f, h * .46f))
-                drawCircle(Color.White, w * .10f, androidx.compose.ui.geometry.Offset(w * .70f, h * .46f))
-                drawLine(Color.White, androidx.compose.ui.geometry.Offset(w * .30f, h * .68f), androidx.compose.ui.geometry.Offset(w * .70f, h * .68f), 1.dp.toPx())
+            HorizontalDivider()
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                if (downloading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), onClick = { game.tapes.getOrNull(tape)?.let(onLoad) }, enabled = !downloading && game.canLoad, modifier = Modifier.fillMaxWidth()) { if (!downloading) {
+                    androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
+                        val w = size.width; val h = size.height
+                        drawRoundRect(Color.White, topLeft = androidx.compose.ui.geometry.Offset(1f, h * .18f), size = androidx.compose.ui.geometry.Size(w - 2f, h * .64f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+                        drawCircle(Color.White, w * .10f, androidx.compose.ui.geometry.Offset(w * .30f, h * .46f))
+                        drawCircle(Color.White, w * .10f, androidx.compose.ui.geometry.Offset(w * .70f, h * .46f))
+                        drawLine(Color.White, androidx.compose.ui.geometry.Offset(w * .30f, h * .68f), androidx.compose.ui.geometry.Offset(w * .70f, h * .68f), 1.dp.toPx())
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(if (downloading) "Loading tape…" else "LOAD TAPE") }
+                if (!game.canLoad) Text(if (game.distributionDenied) "Distribution denied" else "No TAP or TZX available", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (canCancel) TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("CANCEL") }
+                Button(onClick = onFavorite, enabled = !downloading, shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF69B4), contentColor = Color(0xFF351027)), modifier = Modifier.fillMaxWidth()) { Text(if (favorite) "♥  REMOVE FAVORITE" else "♡  FAVORITE") }
             }
-            Spacer(Modifier.width(6.dp))
         }
-        Text(if (downloading) "Loading TZX…" else "LOAD TZX") }
-        if (!game.canLoad) Text(if (game.distributionDenied) "Distribution denied" else "No TZX available", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        if (canCancel) TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("CANCEL") }
-        Button(onClick = onFavorite, enabled = !downloading, shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF69B4), contentColor = Color(0xFF351027)), modifier = Modifier.fillMaxWidth()) { Text(if (favorite) "♥  REMOVE FAVORITE" else "♡  FAVORITE") }
     }
 }

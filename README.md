@@ -1,17 +1,17 @@
-# TZX Tape Player
+# ZX Spectrum Tape Player
 
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Language](https://img.shields.io/badge/language-Kotlin-purple)
 ![Audio](https://img.shields.io/badge/audio-48%20kHz%20PCM-blue)
-![Version](https://img.shields.io/badge/version-1.3.0-red)
+![Version](https://img.shields.io/badge/version-1.4.0-red)
 
-**An Android TZX tape player designed for real ZX Spectrum computers.**
+**An Android TAP and TZX tape player designed for real ZX Spectrum computers.**
 
-TZX Tape Player converts TZX tape images into audio that can be played directly from an Android device. Its main goal is accurate tape signal reproduction, including complex custom loaders, while following the TZX format specification.
+ZX Spectrum Tape Player converts TAP and TZX tape images into audio that can be played directly from an Android device. Its main goal is accurate tape signal reproduction, including complex custom loaders, while following the TZX format specification.
 
 ## How to use
 
-1. Open a TZX file in the application.
+1. Open a TAP or TZX file in the application.
 2. Select the appropriate 48K or 128K mode.
 3. Disable all native audio processing on the Android device, including system equalization, sound enhancement, surround effects and volume normalization.
 4. Connect the Android device's headphone output to the Spectrum's EAR input using a 3.5 mm stereo (TRS) audio cable and a stereo-to-mono adapter at the Spectrum end only. Keep the connection at the Android device end stereo. Use an adapter suitable for combining stereo audio outputs.
@@ -24,11 +24,11 @@ When a tape contains a stop instruction, resume playback when the computer is re
 
 ## ZX Library and favorites
 
-Select **ZX LIBRARY** to browse the ZXInfo catalog by letter or search by title. Open a game to view its metadata, running screenshot (when available), and available TZX editions. Select **LOAD TZX** to download a tape; if a ZIP contains multiple TZX files, choose the desired file. The tape is prepared before playback; press PLAY when ready.
+Select **ZX LIBRARY** to browse the ZXInfo catalog by letter or search by title. Open a game to view its metadata, running screenshot (when available), and available TAP and TZX editions. Select **LOAD TAPE** to download a tape; if a ZIP contains multiple TAP or TZX files, choose the desired file. The tape is prepared before playback; press PLAY when ready.
 
 Use **FAVORITE** to save a game and **FAVORITES** to access saved entries, including offline. Downloads require Internet access and saved tape availability is checked again before downloading. Catalog results are cached temporarily. Cancel a download or tape preparation to retain the previous tape.
 
-The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Computing. It lists available and distribution-denied non-adult entries. Games with distribution denied or no supported TZX files cannot be downloaded. Tap an author or publisher to browse related games. Availability is rechecked before every download. Availability does not imply permission to redistribute a game. External services and content remain subject to their own terms and rights. Catalog access may be unavailable or change over time.
+The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Computing. It lists available and distribution-denied non-adult entries. Games with distribution denied or no supported TAP or TZX files cannot be downloaded. Tap an author or publisher to browse related games. Availability is rechecked before every download. Availability does not imply permission to redistribute a game. External services and content remain subject to their own terms and rights. Catalog access may be unavailable or change over time.
 
 ## Features
 
@@ -47,12 +47,16 @@ The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Comput
 - Independent DSP profile for Generalized Data (0x19), soft peak limiter, digital silence preservation and signal monitoring.
 - Background tape preparation, audio focus and audio disconnection handling.
 - Light and dark themes with a Sinclair-inspired red palette, pink favorite action and red/green/yellow transport controls.
-- ZXInfo library, title search, persistent favorites and cancellable TZX/ZIP downloads.
+- ZXInfo library, title search, persistent favorites and cancellable TAP, TZX and ZIP downloads.
 - DSP settings can be changed while stopped or paused; clipping statistics accumulate across filter changes within a playback session.
 - Integrated offline help, README, About and GitHub links.
 - Automatic end-of-data pulse termination before zero-duration tape stops and at the end of the tape.
 - ZX Spectrum-inspired playback controls with animated mechanical buttons.
 - Dedicated light and dark playback control styles.
+
+## TAP support
+
+Local and ZXInfo TAP files use the existing standard-speed tape engine, with a 1000 ms pause after each block. TAP playback uses the general DSP profile. Local and downloaded TAP files were successfully loaded on real ZX Spectrum hardware in testing with the revised DSP presets.
 
 ## TZX block support
 
@@ -159,7 +163,7 @@ The player examines the expanded playback sequence, taking intervening informati
 
 Existing pauses, continuous data sequences and pilot blocks remain unchanged. The additional samples are included in playback duration and progress calculations.
 
-The original TZX file is never modified.
+The original tape file is never modified.
 
 This correction has been successfully validated on real ZX Spectrum 48K+ hardware.
 
@@ -212,17 +216,17 @@ Release signing requires your own signing configuration and private key. Never c
 
 ## Project architecture
 
-| Component           | Responsibility                                         |
-|---------------------|--------------------------------------------------------|
-| `TzxParser.kt`      | TZX file parsing and block interpretation              |
-| `PulseGenerator.kt` | Tape signal generation and PCM timing                  |
-| `AudioDsp.kt`       | PCM equalization, gain, limiting and signal monitoring |
-| `MainActivity.kt`   | Playback control, audio output and user interface      |
-
-| `ZxInfoClient.kt` | ZXInfo catalog queries and availability checks |
-| `ZxLibraryScreen.kt`, `ZxGameDetail.kt` | Library and game detail UI |
-| `ZxFavorites.kt`, `ZxLibraryCache.kt` | Persistent favorites and bounded catalog cache |
-| `TzxDownloader.kt`, `ZxRequest.kt` | Bounded downloads, cancellation and request deadlines |
+| Component                               | Responsibility                                         |
+|-----------------------------------------|--------------------------------------------------------|
+| `TapParser.kt`                          | TAP parsing into standard-speed blocks                 |
+| `TzxParser.kt`                          | TZX file parsing and block interpretation              |
+| `PulseGenerator.kt`                     | Tape signal generation and PCM timing                  |
+| `AudioDsp.kt`                           | PCM equalization, gain, limiting and signal monitoring |
+| `MainActivity.kt`                       | Playback control, audio output and user interface      |
+| `ZxInfoClient.kt`                       | ZXInfo catalog queries and availability checks         |
+| `ZxLibraryScreen.kt`, `ZxGameDetail.kt` | Library and game detail UI                             |
+| `ZxFavorites.kt`, `ZxLibraryCache.kt`   | Persistent favorites and bounded catalog cache         |
+| `TzxDownloader.kt`, `ZxRequest.kt`      | Bounded downloads, cancellation and request deadlines  |
 
 ## License
 
@@ -234,7 +238,7 @@ Free of charge for private, personal, non-commercial use only. Personal modifica
 
 ## Project status
 
-Version documented: **v1.3.0**.
+Version documented: **v1.4.0**.
 
 This project prioritizes faithful tape reproduction on real ZX Spectrum hardware. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, Android device and Spectrum model, and the observed behavior.
 

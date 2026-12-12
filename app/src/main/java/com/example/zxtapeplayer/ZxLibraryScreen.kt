@@ -51,10 +51,10 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
     if (choices.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { choices = emptyList(); downloading = false },
-            title = { Text("Select TZX file") },
+            title = { Text("Select tape file") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    item { Text("This archive contains multiple TZX files.") }
+                    item { Text("This archive contains multiple tape files (TAP/TZX).") }
                     items(choices.size) { index ->
                         val entry = choices[index]
                         Row(Modifier.fillMaxWidth().clickable { choice = index }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -67,7 +67,7 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
                     }
                 }
             },
-            confirmButton = { Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), enabled = choice in choices.indices, onClick = { choices.getOrNull(choice)?.let { loadEntry(it) } }) { Text("LOAD TZX") } },
+            confirmButton = { Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), enabled = choice in choices.indices, onClick = { choices.getOrNull(choice)?.let { loadEntry(it) } }) { Text("LOAD TAPE") } },
             dismissButton = { TextButton(onClick = { choices = emptyList(); downloading = false }) { Text("CANCEL") } }
         )
     }

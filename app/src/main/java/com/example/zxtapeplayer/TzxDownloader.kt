@@ -19,7 +19,7 @@ internal object TzxDownloader {
         return (path.startsWith("/zxdb/sinclair/") || path.startsWith("/pub/sinclair/")) &&
             !path.contains('\\') && !path.contains('%') && !path.contains("//") &&
             path.split('/').none { it == "." || it == ".." || it.equals("denied", true) } &&
-            (lower.endsWith(".tzx") || lower.endsWith(".tzx.zip")) && path.none { it.isISOControl() }
+            (lower.endsWith(".tzx") || lower.endsWith(".tzx.zip") || lower.endsWith(".tap") || lower.endsWith(".tap.zip")) && path.none { it.isISOControl() }
     }
     fun download(tape: ZxTape, request: ZxRequest): List<Pair<ByteArray, String>> {
         val path = tape.path
@@ -29,7 +29,7 @@ internal object TzxDownloader {
         connection.connectTimeout = 15000
         connection.readTimeout = 30000
         connection.instanceFollowRedirects = false
-        connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.3.0")
+        connection.setRequestProperty("User-Agent", "ZX-Spectrum-Tape-Player/1.4.0")
         try {
             request.attach(connection)
             val code = connection.responseCode
@@ -64,7 +64,7 @@ internal object TzxDownloader {
                 request.check()
                 val entry = zip.nextEntry ?: break
                 if (++entries > 256) throw IOException("ZIP contains too many entries (maximum 256)")
-                val keep = !entry.isDirectory && entry.name.endsWith(".tzx", true)
+                val keep = !entry.isDirectory && (entry.name.endsWith(".tzx", true) || entry.name.endsWith(".tap", true))
                 val out = if (keep) ByteArrayOutputStream() else null
                 while (true) {
                     request.check()
@@ -79,14 +79,14 @@ internal object TzxDownloader {
             }
         }
         request.check()
-        if (result.isEmpty()) throw IOException("ZIP contains no TZX files")
+        if (result.isEmpty()) throw IOException("ZIP contains no TAP or TZX files")
         return result
     }
     fun errorMessage(e: Exception): String = when (e) {
         is SocketTimeoutException -> "Connection timed out. Please try again."
         is UnknownHostException -> "Server not reachable. Check your internet connection."
         is ZipException -> "Invalid or damaged ZIP archive."
-        else -> e.message ?: "Could not download TZX"
+        else -> e.message ?: "Could not download tape"
     }
     private fun readLimited(input: InputStream, limit: Int, request: ZxRequest): ByteArray {
         val out = ByteArrayOutputStream()

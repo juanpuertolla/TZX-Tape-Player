@@ -469,14 +469,14 @@ class MainActivity : ComponentActivity() {
         unsupportedTapeMessage = null
         stopAudio(resetPosition = false)
         loading = true
-        status = "Loading TZX..."
+        status = "Loading tape..."
         val token = ++loadToken
         loadFuture = loadExecutor.submit {
             try {
                 val bytes = contentResolver.openInputStream(uri)?.use { TzxParser.readBounded(it) }
                     ?: throw TzxFormatException("Could not open the file")
-                val tzx = TzxParser.parse(bytes)
                 val name = getFileName(uri)
+                val tzx = if (name.endsWith(".tap", ignoreCase = true)) TapParser.parse(bytes) else TzxParser.parse(bytes)
                 val indices = tzx.blocks.indices.filter { tzx.blocks[it] is TzxBlock.SelectBlock }
                 val prepared = if (indices.isEmpty()) prepareProgress(tzx, emptyMap()) else null
                 mainHandler.post {
@@ -508,7 +508,7 @@ class MainActivity : ComponentActivity() {
         loadFuture = loadExecutor.submit {
             try {
                 val name = entryName.substringAfterLast('/').substringAfterLast('\\')
-                val tzx = TzxParser.parse(bytes)
+                val tzx = if (name.endsWith(".tap", ignoreCase = true)) TapParser.parse(bytes) else TzxParser.parse(bytes)
                 val indices = tzx.blocks.indices.filter { tzx.blocks[it] is TzxBlock.SelectBlock }
                 val prepared = if (indices.isEmpty()) prepareProgress(tzx, emptyMap()) else null
                 mainHandler.post {
@@ -520,7 +520,7 @@ class MainActivity : ComponentActivity() {
                 mainHandler.post {
                     if (!destroyed && token == loadToken) {
                         loading = false
-                        onResult(e.message ?: "Could not load TZX")
+                        onResult(e.message ?: "Could not load tape")
                     }
                 }
             }
@@ -560,7 +560,7 @@ class MainActivity : ComponentActivity() {
         fileName = name
         applyPrepared(prepared)
         loading = false
-        status = "TZX loaded successfully"
+        status = if (name.endsWith(".tap", ignoreCase = true)) "TAP loaded successfully" else "TZX loaded successfully"
     }
 
     private fun prepareSelectedTape(tzx: TzxFile) {
@@ -963,7 +963,7 @@ class MainActivity : ComponentActivity() {
         if (tzx == null) {
 
             status =
-                "Select a TZX file first"
+                "Select a tape file first"
 
             return
         }
@@ -1493,7 +1493,7 @@ class MainActivity : ComponentActivity() {
 
     private fun getFileName(uri: Uri): String {
 
-        var name = "TZX file"
+        var name = "Tape file"
 
         contentResolver.query(
             uri,
@@ -1770,9 +1770,9 @@ class MainActivity : ComponentActivity() {
                             when (tab) {
                                 0 -> ReadmeContent(readme)
                                 1 -> {
-                                    Text("TZX Tape Player", style = MaterialTheme.typography.titleLarge)
+                                    Text("ZX Spectrum Tape Player", style = MaterialTheme.typography.titleLarge)
                                     Text("Version $version")
-                                    Text("An Android TZX tape player designed for real ZX Spectrum computers.")
+                                    Text("An Android TAP and TZX tape player designed for real ZX Spectrum computers.")
                                     Text("Project: juanpuertolla")
                                     Text("Kotlin · Jetpack Compose")
                                     Text("PCM Mono · $sampleRate Hz · 16 bits")
@@ -1997,6 +1997,11 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .safeDrawingPadding()
+                    ) {
                     if (showLibrary) {
                         ZxLibraryScreen(favorites = favorites, favoritesOnly = favoritesOnly, cache = libraryCache, onClose = { showLibrary = false }, onCancelLoad = ::cancelLoad, onLoad = ::loadLibraryTape)
                     } else
@@ -2012,26 +2017,14 @@ class MainActivity : ComponentActivity() {
                             Arrangement.Center
                     ) {
 
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            IconButton(
-                                onClick = { showHelp = true },
-                                modifier = Modifier.align(Alignment.CenterStart)
-                                    .size(40.dp)
-                                    .semantics { contentDescription = "Help" }
-                            ) {
-                                Text("?", fontSize = 23.sp)
-                            }
-                            Text(
-                                "TZX Tape Player",
-                                modifier = Modifier.align(Alignment.Center).padding(start = 80.dp, end = 40.dp),
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             IconButton(
                                 onClick = { darkOverride = !dark },
-                                modifier = Modifier.align(Alignment.CenterStart).padding(start = 40.dp)
-                                    .size(40.dp)
+                                modifier = Modifier.size(48.dp)
                                     .semantics { contentDescription = if (dark) "Switch to light mode" else "Switch to dark mode" }
                             ) {
                                 Box(
@@ -2068,7 +2061,7 @@ class MainActivity : ComponentActivity() {
                             }
                             IconButton(
                                 onClick = { showAudioSettings = true },
-                                modifier = Modifier.align(Alignment.CenterEnd).size(40.dp)
+                                modifier = Modifier.size(48.dp)
                                     .semantics { contentDescription = "Audio settings" }
                             ) {
                                 val iconColor = LocalContentColor.current
@@ -2091,6 +2084,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            IconButton(
+                                onClick = { showHelp = true },
+                                modifier = Modifier.size(48.dp)
+                                    .semantics { contentDescription = "Help" }
+                            ) {
+                                Text("?", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
 
                         Spacer(
@@ -2098,11 +2098,11 @@ class MainActivity : ComponentActivity() {
                         )
 
                         Text(
-                            "PCM Mono · $sampleRate Hz · 16 bits",
-                            style =
-                                MaterialTheme.typography.bodySmall
+                            "ZX Spectrum Tape Player",
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
                         )
-
                         Spacer(
                             Modifier.height(20.dp)
                         )
@@ -2124,7 +2124,7 @@ class MainActivity : ComponentActivity() {
 
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Button(modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), enabled = !loading, onClick = { filePicker.launch(arrayOf("*/*")) }) {
-                                Text(if (loading) "LOADING..." else "OPEN TZX", style = MaterialTheme.typography.labelSmall)
+                                Text(if (loading) "LOADING..." else "OPEN TAPE", style = MaterialTheme.typography.labelSmall)
                             }
                             Button(shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB52B32), contentColor = Color.White), enabled = !loading && !playing && !paused, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), onClick = { favoritesOnly = false; showLibrary = true }) {
                                 Text("ZX LIBRARY", style = MaterialTheme.typography.labelSmall)
@@ -2307,6 +2307,7 @@ class MainActivity : ComponentActivity() {
                             style =
                                 MaterialTheme.typography.bodySmall
                         )
+                    }
                     }
                 }
             }

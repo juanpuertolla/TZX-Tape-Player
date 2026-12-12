@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.4.0
+
+- Add local TAP playback using the existing standard-speed tape engine.
+- Support TAP and TZX downloads from ZXInfo, including ZIP archives and favorites.
+- Rename the app to ZX Spectrum Tape Player while retaining its application ID.
+- Separate game detail actions into a bottom footer.
+- Preserve the 48 kHz audio engine and DSP presets.
+
 ## v1.3.0
 
 - Expand ZXInfo browsing to distribution-denied games and entries without TZX downloads; disable loading when unavailable.
