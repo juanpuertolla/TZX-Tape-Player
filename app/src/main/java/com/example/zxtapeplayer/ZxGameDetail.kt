@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -42,7 +44,7 @@ private object ZxImages {
                 connection.connectTimeout = 8000
                 connection.readTimeout = 12000
                 connection.instanceFollowRedirects = false
-                connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.2.0")
+                connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.3.0")
                 try {
                     request.attach(connection)
                     if (connection.responseCode != 200) continue
@@ -98,7 +100,7 @@ private fun ZxPicture(path: String?, label: String, modifier: Modifier = Modifie
 }
 
 @Composable
-fun ZxGameDetail(game: ZxGame, favorite: Boolean, onFavorite: () -> Unit, canCancel: Boolean, onCancel: () -> Unit, onBack: () -> Unit, downloading: Boolean, error: String?, onLoad: (ZxTape) -> Unit) {
+fun ZxGameDetail(game: ZxGame, favorite: Boolean, onFavorite: () -> Unit, canCancel: Boolean, onCancel: () -> Unit, onBack: () -> Unit, downloading: Boolean, error: String?, onLoad: (ZxTape) -> Unit, onCredit: (String, Boolean) -> Unit) {
     var tape by remember(game.id) { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).navigationBarsPadding().padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -116,7 +118,13 @@ fun ZxGameDetail(game: ZxGame, favorite: Boolean, onFavorite: () -> Unit, canCan
                 listOf("Title" to game.title, "Year" to game.year?.toString(), "Publisher" to game.publisher, "Authors" to game.authors, "Genre" to game.genre, "Machine" to game.machine).forEach { (label, value) ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(label, Modifier.weight(0.35f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(value ?: "Unknown", Modifier.weight(0.65f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End)
+                        if (value != null && (label == "Publisher" || label == "Authors")) {
+                            Column(Modifier.weight(0.65f), horizontalAlignment = Alignment.End) {
+                                value.split(" / ").filter { it.isNotBlank() }.forEach { name ->
+                                    Text(name, Modifier.clickable(enabled = !downloading) { onCredit(name, label == "Authors") }.padding(vertical = 5.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline, textAlign = TextAlign.End)
+                                }
+                            }
+                        } else Text(value ?: "Unknown", Modifier.weight(0.65f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End)
                     }
                 }
                 HorizontalDivider()

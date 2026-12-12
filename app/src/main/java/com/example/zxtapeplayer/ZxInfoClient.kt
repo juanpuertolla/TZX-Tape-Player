@@ -31,6 +31,12 @@ object ZxInfoClient {
 
     fun search(query: String, request: ZxRequest): List<ZxGame> = listing("search/titles/" + java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20"), request)
 
+    fun byCredit(name: String, author: Boolean, request: ZxRequest): List<ZxGame> {
+        val endpoint = if (author) "entries/byauthor/" else "entries/bypublisher/"
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+        return listing(endpoint + encoded, request, creditName = name, creditAuthor = author)
+    }
+
     fun currentTape(game: ZxGame, tape: ZxTape, request: ZxRequest): ZxTape {
         // Use the already supported search response format; match the exact entry ID.
         val current = search(game.title, request).firstOrNull { it.id == game.id }
@@ -40,13 +46,13 @@ object ZxInfoClient {
             ?: throw IOException("Tape is no longer available. Open the game again from ZX Library.")
     }
 
-    private fun listing(endpoint: String, request: ZxRequest, onProgress: (Int, Int) -> Unit = { _, _ -> }): List<ZxGame> {
+    private fun listing(endpoint: String, request: ZxRequest, onProgress: (Int, Int) -> Unit = { _, _ -> }, creditName: String? = null, creditAuthor: Boolean = false): List<ZxGame> {
         val games = linkedMapOf<String, ZxGame>()
         var page = 0
         var scanned = 0
         do {
             request.check()
-            val result = parsePage(get("$endpoint?contenttype=SOFTWARE&machinetype=ZXSPECTRUM&genretype=GAMES&sort=title_asc&mode=full&size=$PAGE_SIZE&offset=$page", request))
+            val result = parsePage(get("$endpoint?contenttype=SOFTWARE&machinetype=ZXSPECTRUM&genretype=GAMES&sort=title_asc&mode=full&size=$PAGE_SIZE&offset=$page", request), creditName, creditAuthor)
             result.games.forEach { games[it.id] = it }
             scanned += result.rawCount
             onProgress(scanned, result.total)
@@ -59,11 +65,16 @@ object ZxInfoClient {
         return games.values.toList()
     }
 
-    internal fun parsePage(json: String): ZxPage {
+    internal fun parsePage(json: String, creditName: String? = null, creditAuthor: Boolean = false): ZxPage {
         val hits = JSONObject(json).getJSONObject("hits")
         val entries = hits.getJSONArray("hits")
         val games = entries.objects().mapNotNull { hit ->
             val source = hit.getJSONObject("_source")
+            if (creditName != null) {
+                val credits = if (creditAuthor) source.optJSONArray("authors").objects()
+                    else source.optJSONArray("publishers").objects() + source.optJSONArray("releases").objects().flatMap { it.optJSONArray("publishers").objects() }
+                if (credits.none { it.optString("name").equals(creditName, true) || (creditAuthor && it.optString("groupName").equals(creditName, true)) }) return@mapNotNull null
+            }
             val availability = source.optString("availability")
             val denied = availability.equals("Distribution denied", true)
             if ((!availability.equals("Available", true) && !denied) || source.optInt("xrated", -1) != 0) return@mapNotNull null
@@ -86,7 +97,7 @@ object ZxInfoClient {
         connection.connectTimeout = 15000
         connection.readTimeout = 30000
         connection.instanceFollowRedirects = false
-        connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.2.0")
+        connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.3.0")
         connection.setRequestProperty("Accept", "application/json")
         try {
             request.attach(connection)

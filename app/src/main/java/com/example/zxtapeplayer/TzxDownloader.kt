@@ -29,7 +29,7 @@ internal object TzxDownloader {
         connection.connectTimeout = 15000
         connection.readTimeout = 30000
         connection.instanceFollowRedirects = false
-        connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.2.0")
+        connection.setRequestProperty("User-Agent", "TZX-Tape-Player/1.3.0")
         try {
             request.attach(connection)
             val code = connection.responseCode

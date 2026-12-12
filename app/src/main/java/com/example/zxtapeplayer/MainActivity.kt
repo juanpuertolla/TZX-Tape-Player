@@ -77,18 +77,75 @@ class MainActivity : ComponentActivity() {
 
     // Modo de máquina para el bloque condicional 0x2A.
     private var mode48K by mutableStateOf(true)
-    private fun default48KProfile() = DspProfile(
-        "48K Boost", 4, listOf(8,8,8,0,0,0,0,0,0), 2.5,
-        limiter = false, silence = false
-    )
+    private fun presetProfile(mode: String, special: Boolean): DspProfile {
+        val preamp = when (mode) { "Low" -> 2; "Medium" -> if (special) 4 else 5; "High" -> if (special) 6 else 8; else -> 0 }
+        val gains = when (mode) {
+            "Low" -> if (special) listOf(4,4,4,2) else listOf(2,2,2,2)
+            "Medium" -> if (special) listOf(4,4,4,2) else listOf(4,4,4,4)
+            "High" -> if (special) listOf(4,4,4,2) else listOf(4,4,4,4)
+            else -> emptyList()
+        }
+        return DspProfile(mode, preamp, gains + List(9 - gains.size) { 0 }, 2.5)
+    }
 
-    private var generalDsp by mutableStateOf(default48KProfile())
-    private var specialDsp by mutableStateOf(default48KProfile())
-    private var independent19 by mutableStateOf(false)
-    private data class PlaybackDspConfig(val general: DspProfile, val special: DspProfile, val independent: Boolean)
-    @Volatile private var playbackDspConfig = PlaybackDspConfig(generalDsp, specialDsp, independent19)
+    private var selectedPreset by mutableStateOf("Low")
+    private var customGeneral = presetProfile("Low", false).copy(mode = "Custom")
+    private var customSpecial = presetProfile("Low", true).copy(mode = "Custom")
+    private var generalDsp by mutableStateOf(presetProfile("Low", false))
+    private var specialDsp by mutableStateOf(presetProfile("Low", true))
+    private var dspEnabled by mutableStateOf(true)
+
+    private fun selectPreset(mode: String) {
+        if (mode == "Custom" && selectedPreset != "Custom") {
+            customGeneral = generalDsp.copy(mode = "Custom")
+            customSpecial = specialDsp.copy(mode = "Custom")
+        }
+        selectedPreset = mode
+        generalDsp = if (mode == "Custom") customGeneral else presetProfile(mode, false)
+        specialDsp = if (mode == "Custom") customSpecial else presetProfile(mode, true)
+        publishDspConfig()
+        persistDsp()
+    }
+
+    private fun persistDsp() {
+        val editor = getSharedPreferences("audio_dsp_v1", MODE_PRIVATE).edit()
+        editor.putString("preset", selectedPreset).putBoolean("enabled", dspEnabled).remove("independent")
+        for ((key, profile) in listOf("general" to customGeneral, "special" to customSpecial)) {
+            editor.putInt("$key.preamp", profile.preamp)
+            editor.putString("$key.bands", profile.bands.joinToString(","))
+            editor.putFloat("$key.q", profile.q.toFloat())
+            editor.putBoolean("$key.limiter", profile.limiter)
+            editor.putBoolean("$key.silence", profile.silence)
+        }
+        editor.apply()
+    }
+
+    private fun loadDspPreferences() {
+        val prefs = getSharedPreferences("audio_dsp_v1", MODE_PRIVATE)
+        fun read(key: String, fallback: DspProfile): DspProfile = runCatching {
+            val bands = prefs.getString("$key.bands", null)?.split(",")?.map { it.toInt() }
+            fallback.copy(
+                preamp = prefs.getInt("$key.preamp", fallback.preamp).coerceIn(-12, 12),
+                bands = bands?.takeIf { it.size == 9 && it.all { gain -> gain in -12..12 } } ?: fallback.bands,
+                q = prefs.getFloat("$key.q", fallback.q.toFloat()).toDouble().takeIf { it in 0.5..5.0 } ?: fallback.q,
+                limiter = prefs.getBoolean("$key.limiter", fallback.limiter),
+                silence = prefs.getBoolean("$key.silence", fallback.silence)
+            )
+        }.getOrDefault(fallback)
+        customGeneral = read("general", customGeneral)
+        customSpecial = read("special", customSpecial)
+        val savedPreset = prefs.getString("preset", "Low")
+        selectedPreset = savedPreset?.takeIf { it in listOf("Low", "Medium", "High", "Custom") } ?: "Low"
+        generalDsp = if (selectedPreset == "Custom") customGeneral else presetProfile(selectedPreset, false)
+        specialDsp = if (selectedPreset == "Custom") customSpecial else presetProfile(selectedPreset, true)
+        dspEnabled = prefs.getBoolean("enabled", savedPreset != "Off")
+        publishDspConfig()
+    }
+    private data class PlaybackDspConfig(val general: DspProfile, val special: DspProfile)
+    @Volatile private var playbackDspConfig = PlaybackDspConfig(generalDsp, specialDsp)
     private fun publishDspConfig() {
-        playbackDspConfig = PlaybackDspConfig(generalDsp, specialDsp, independent19)
+        playbackDspConfig = if (dspEnabled) PlaybackDspConfig(generalDsp, specialDsp)
+        else PlaybackDspConfig(presetProfile("Off", false), presetProfile("Off", true))
     }
     private var generalStats by mutableStateOf(DspStats())
     private var specialStats by mutableStateOf(DspStats())
@@ -950,7 +1007,7 @@ class MainActivity : ComponentActivity() {
             var lastStatsAt = 0L
             var config = initialConfig
             var dsp = config.general.create(sampleRate)
-            var dsp19 = if (config.independent) config.special.create(sampleRate) else dsp
+            var dsp19 = config.special.create(sampleRate)
             var activeDsp = dsp
             var useSpecial = false
             var accumulatedGeneral = DspStats()
@@ -961,7 +1018,7 @@ class MainActivity : ComponentActivity() {
                     accumulatedGeneral += dsp.stats()
                     if (dsp19 !== dsp) accumulatedSpecial += dsp19.stats()
                     dsp = next.general.create(sampleRate)
-                    dsp19 = if (next.independent) next.special.create(sampleRate) else dsp
+                    dsp19 = next.special.create(sampleRate)
                     config = next
                     activeDsp = if (useSpecial) dsp19 else dsp
                 }
@@ -1585,7 +1642,14 @@ class MainActivity : ComponentActivity() {
         val editable = !playing || paused
         val profile = if (edit19) specialDsp else generalDsp
         val stats = if (edit19) specialStats else generalStats
-        fun update(value: DspProfile) { if (editable) { if (edit19) specialDsp = value else generalDsp = value; publishDspConfig() } }
+        val customEditable = editable && selectedPreset == "Custom"
+        fun update(value: DspProfile) {
+            if (!customEditable) return
+            if (edit19) { customSpecial = value.copy(mode = "Custom"); specialDsp = customSpecial }
+            else { customGeneral = value.copy(mode = "Custom"); generalDsp = customGeneral }
+            publishDspConfig()
+            persistDsp()
+        }
         AlertDialog(
             onDismissRequest = onClose,
             title = { Text("Audio DSP") },
@@ -1595,27 +1659,35 @@ class MainActivity : ComponentActivity() {
                         FilterChip(selected = !edit19, onClick = { edit19 = false }, label = { Text("General") })
                         FilterChip(selected = edit19, onClick = { edit19 = true }, label = { Text("Block 0x19") })
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = independent19, enabled = editable, onCheckedChange = { if (editable) { independent19 = it; publishDspConfig() } })
-                        Text("Independent DSP for 0x19")
-                    }
-                    if (edit19 && !independent19) Text("Inactive: general profile is used.")
                     if (!editable) Text("Pause or stop playback to change settings.")
-                    Text("Equalizer")
-                    for (modes in listOf(listOf("Off", "48K Boost", "Custom"))) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (mode in modes) FilterChip(selected = profile.mode == mode, enabled = editable,
-                                onClick = {
-                                    update(when (mode) {
-                                        "48K Boost" -> default48KProfile()
-                                        else -> profile.copy(mode = mode)
-                                    })
-                                }, label = { Text(mode, fontSize = 11.sp) })
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Equalizer", modifier = Modifier.weight(1f))
+                        Text(if (dspEnabled) "ON" else "OFF", modifier = Modifier.padding(end = 8.dp))
+                        Switch(checked = dspEnabled, enabled = editable, onCheckedChange = {
+                            dspEnabled = it
+                            publishDspConfig()
+                            persistDsp()
+                        }, modifier = Modifier.semantics { contentDescription = "Equalizer" })
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        for (mode in listOf("Low", "Medium", "High", "Custom")) {
+                            val selected = selectedPreset == mode
+                            Button(onClick = { selectPreset(mode) }, enabled = editable,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 1.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )) {
+                                Text(mode, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
+                    if (!dspEnabled) Text("DSP bypassed. Profile settings are retained.")
+                    if (selectedPreset != "Custom") Text("Select Custom to edit DSP values.")
                     Text("Preamp: ${profile.preamp} dB")
                     Slider(value = profile.preamp.toFloat(), valueRange = -12f..12f, steps = 23,
-                        enabled = editable, onValueChange = { update(profile.copy(preamp = it.roundToInt())) })
+                        enabled = customEditable, onValueChange = { update(profile.copy(preamp = it.roundToInt())) })
                     Text("Band gains (individual, approximate combined response)")
                     AudioDsp.frequencies.forEachIndexed { index, hz ->
                         val db = if (profile.mode == "Off") 0 else profile.bands[index]
@@ -1624,25 +1696,25 @@ class MainActivity : ComponentActivity() {
                             Text("$db dB", style = MaterialTheme.typography.bodySmall)
                         }
                         Slider(value = db.toFloat(), valueRange = -12f..12f, steps = 23,
-                            enabled = editable && profile.mode != "Off", onValueChange = { value ->
+                            enabled = customEditable, onValueChange = { value ->
                                 update(profile.copy(mode = "Custom", bands = profile.bands.toMutableList().apply { set(index, value.roundToInt()) }))
                             })
                     }
                     Text("Filter Q: %.3f".format(profile.q))
-                    Slider(value = profile.q.toFloat(), valueRange = 0.5f..5f, enabled = editable,
+                    Slider(value = profile.q.toFloat(), valueRange = 0.5f..5f, enabled = customEditable,
                         onValueChange = { update(profile.copy(q = it.toDouble())) })
                     for (values in listOf(listOf(kotlin.math.sqrt(2.0), 2.0, 2.5), listOf(3.0, 4.0))) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (q in values) FilterChip(selected = profile.q == q, enabled = editable,
+                            for (q in values) FilterChip(selected = profile.q == q, enabled = customEditable,
                                 onClick = { update(profile.copy(q = q)) }, label = { Text("%.3f".format(q)) })
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = profile.limiter, enabled = editable, onCheckedChange = { update(profile.copy(limiter = it)) })
+                        Checkbox(checked = profile.limiter, enabled = customEditable, onCheckedChange = { update(profile.copy(limiter = it)) })
                         Text("Soft peak limiter")
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = profile.silence, enabled = editable, onCheckedChange = { update(profile.copy(silence = it)) })
+                        Checkbox(checked = profile.silence, enabled = customEditable, onCheckedChange = { update(profile.copy(silence = it)) })
                         Text("Preserve digital silence")
                     }
                     HorizontalDivider()
@@ -1652,7 +1724,7 @@ class MainActivity : ComponentActivity() {
                     LinearProgressIndicator(progress = { (stats.percent / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
                 }
             },
-            dismissButton = { TextButton(enabled = editable, onClick = { update(DspProfile()) }) { Text("RESET") } },
+            dismissButton = { TextButton(enabled = customEditable, onClick = { update(presetProfile("Low", edit19).copy(mode = "Custom")) }) { Text("RESET") } },
             confirmButton = { TextButton(onClick = onClose) { Text("CLOSE") } }
         )
     }
@@ -1776,12 +1848,7 @@ class MainActivity : ComponentActivity() {
         }
         receiverRegistered = true
 
-        // Restore only the current Activity session, not a persistent preference.
-        savedInstanceState?.let { state ->
-            generalDsp = restoreDsp(state.getBundle("dsp.general"), generalDsp)
-            specialDsp = restoreDsp(state.getBundle("dsp.special"), specialDsp)
-            independent19 = state.getBoolean("dsp.independent19", false)
-        }
+        loadDspPreferences()
 
         setContent {
 
@@ -1955,7 +2022,7 @@ class MainActivity : ComponentActivity() {
                                 Text("?", fontSize = 23.sp)
                             }
                             Text(
-                                "ZX TAPE PLAYER",
+                                "TZX Tape Player",
                                 modifier = Modifier.align(Alignment.Center).padding(start = 80.dp, end = 40.dp),
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
@@ -2244,34 +2311,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    private fun saveDsp(profile: DspProfile): Bundle = Bundle().apply {
-        putString("mode", profile.mode)
-        putInt("preamp", profile.preamp)
-        putIntArray("bands", profile.bands.toIntArray())
-        putDouble("q", profile.q)
-        putBoolean("limiter", profile.limiter)
-        putBoolean("silence", profile.silence)
-    }
-
-    private fun restoreDsp(state: Bundle?, fallback: DspProfile): DspProfile {
-        if (state == null) return fallback
-        return DspProfile(
-            mode = state.getString("mode") ?: fallback.mode,
-            preamp = state.getInt("preamp", fallback.preamp),
-            bands = state.getIntArray("bands")?.toList() ?: fallback.bands,
-            q = state.getDouble("q", fallback.q),
-            limiter = state.getBoolean("limiter", fallback.limiter),
-            silence = state.getBoolean("silence", fallback.silence)
-        )
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBundle("dsp.general", saveDsp(generalDsp))
-        outState.putBundle("dsp.special", saveDsp(specialDsp))
-        outState.putBoolean("dsp.independent19", independent19)
     }
 
     override fun onDestroy() {

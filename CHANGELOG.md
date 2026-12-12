@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.0
+
+- Expand ZXInfo browsing to distribution-denied games and entries without TZX downloads; disable loading when unavailable.
+- Browse related games by author and publisher.
+- Introduce Low, Medium, High and Custom DSP profiles, global ON/OFF and persistent settings.
+- Always use independent DSP for 0x19 when enabled.
+- Update the main title to TZX Tape Player and document audio cable quality and gain troubleshooting.
+
 ## v1.2.0
 
 ### Added

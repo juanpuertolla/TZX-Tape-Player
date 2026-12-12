@@ -21,7 +21,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 
 @Composable
-fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLibraryCache, onClose: () -> Unit, onCancelLoad: () -> Unit, onLoad: (ByteArray, String, (String?) -> Unit) -> Unit) {
+fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLibraryCache, onClose: () -> Unit, onCancelLoad: () -> Unit, onLoad: (ByteArray, String, (String?) -> Unit) -> Unit, credit: Pair<String, Boolean>? = null, onExitLibrary: () -> Unit = onClose) {
+    var nextCredit by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var query by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var request by remember { mutableStateOf<ZxRequest?>(null) }
@@ -44,7 +45,7 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
         downloading = true
         onLoad(entry.first, entry.second) { failure ->
             downloading = false
-            if (failure == null) onClose() else downloadError = failure
+            if (failure == null) onExitLibrary() else downloadError = failure
         }
     }
     if (choices.isNotEmpty()) {
@@ -74,14 +75,14 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
     val listingRequest = remember(letter, search, retry) { ZxRequest(120) }
     DisposableEffect(listingRequest) { onDispose { listingRequest.cancel() } }
     LaunchedEffect(letter, search, retry) {
-        if (favoritesOnly) { listingRequest.close(); return@LaunchedEffect }
+        if (favoritesOnly && credit == null) { listingRequest.close(); return@LaunchedEffect }
         val current = letter
-        if (current == null && search.isBlank()) { listingRequest.close(); return@LaunchedEffect }
+        if (credit == null && current == null && search.isBlank()) { listingRequest.close(); return@LaunchedEffect }
         error = null
         games = emptyList()
         busy = true
         try {
-            games = if (search.isNotBlank()) withContext(Dispatchers.IO) { ZxInfoClient.search(search, listingRequest) } else cache[current!!] ?: withContext(Dispatchers.IO) { ZxInfoClient.byLetter(current!!, listingRequest) }.also { cache.put(current!!, it) }
+            games = if (credit != null) withContext(Dispatchers.IO) { ZxInfoClient.byCredit(credit.first, credit.second, listingRequest) } else if (search.isNotBlank()) withContext(Dispatchers.IO) { ZxInfoClient.search(search, listingRequest) } else cache[current!!] ?: withContext(Dispatchers.IO) { ZxInfoClient.byLetter(current!!, listingRequest) }.also { cache.put(current!!, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -89,8 +90,14 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
         } finally { listingRequest.close(); if (kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.isActive == true) busy = false }
     }
     val listState = key(letter, search) { rememberLazyListState() }
+    nextCredit?.let { target ->
+        key(target) {
+            ZxLibraryScreen(favorites, false, cache, onClose = { nextCredit = null }, onCancelLoad = onCancelLoad, onLoad = onLoad, credit = target, onExitLibrary = onExitLibrary)
+        }
+        return
+    }
     selected?.let { game ->
-        ZxGameDetail(game, favorite = favorites.contains(game.id), onFavorite = { favorites.toggle(game) }, canCancel = downloading && choices.isEmpty(), onCancel = { cancelDownload() }, onBack = { selected = null; downloadError = null }, downloading = downloading, error = downloadError, onLoad = load@{ tape ->
+        ZxGameDetail(game, onCredit = { name, author -> nextCredit = name to author }, favorite = favorites.contains(game.id), onFavorite = { favorites.toggle(game) }, canCancel = downloading && choices.isEmpty(), onCancel = { cancelDownload() }, onBack = { selected = null; downloadError = null }, downloading = downloading, error = downloadError, onLoad = load@{ tape ->
             if (!game.canLoad || tape !in game.tapes) return@load
             downloading = true
             downloadError = null
@@ -121,9 +128,9 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 12.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onClose) { Text("‹ Back") }
-            Text(if (favoritesOnly) "FAVORITES" else "ZX LIBRARY", style = MaterialTheme.typography.titleLarge)
+            Text(if (credit != null) (if (credit.second) "AUTHOR" else "PUBLISHER") else if (favoritesOnly) "FAVORITES" else "ZX LIBRARY", style = MaterialTheme.typography.titleLarge)
         }
-        if (!favoritesOnly) {
+        if (!favoritesOnly && credit == null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
 
             OutlinedTextField(query, { query = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Search games") })
@@ -148,11 +155,11 @@ fun ZxLibraryScreen(favorites: ZxFavorites, favoritesOnly: Boolean, cache: ZxLib
         HorizontalDivider()
         val visibleGames = if (favoritesOnly) favorites.games else games
         when {
-            !favoritesOnly && letter == null && search.isBlank() -> Text("Select a letter", Modifier.padding(12.dp))
+            credit == null && !favoritesOnly && letter == null && search.isBlank() -> Text("Select a letter", Modifier.padding(12.dp))
             busy -> { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Scanning ZXInfo…", Modifier.padding(12.dp)) }
             error != null -> { Text(error.orEmpty(), Modifier.padding(12.dp)); Button(onClick = { retry++ }) { Text("Retry") } }
             else -> {
-                Text("${if (favoritesOnly) "Favorites" else if (search.isNotBlank()) search else letter} — ${visibleGames.size} games", Modifier.padding(vertical = 10.dp))
+                Text("${if (credit != null) credit.first else if (favoritesOnly) "Favorites" else if (search.isNotBlank()) search else letter} — ${visibleGames.size} games", Modifier.padding(vertical = 10.dp))
                 key(letter, search) {
                     LazyColumn(Modifier.weight(1f), state = listState) {
                         items(visibleGames, key = { it.id }) { game ->

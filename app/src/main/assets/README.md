@@ -3,7 +3,7 @@
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Language](https://img.shields.io/badge/language-Kotlin-purple)
 ![Audio](https://img.shields.io/badge/audio-48%20kHz%20PCM-blue)
-![Version](https://img.shields.io/badge/version-1.2.0-red)
+![Version](https://img.shields.io/badge/version-1.3.0-red)
 
 **An Android TZX tape player designed for real ZX Spectrum computers.**
 
@@ -16,7 +16,7 @@ TZX Tape Player converts TZX tape images into audio that can be played directly 
 3. Disable all native audio processing on the Android device, including system equalization, sound enhancement, surround effects and volume normalization.
 4. Connect the Android device's headphone output to the Spectrum's EAR input using a 3.5 mm stereo (TRS) audio cable and a stereo-to-mono adapter at the Spectrum end only. Keep the connection at the Android device end stereo. Use an adapter suitable for combining stereo audio outputs.
 5. With the cable connected to the Spectrum (not headphones), set the headphone output volume to maximum.
-6. Select the **48K Boost** preset in the Audio DSP menu (enabled by default).
+6. Select the **Low** preset in the Audio DSP menu (enabled by default).
 7. Prepare the Spectrum to load the tape (for example, `LOAD ""` in 48K BASIC).
 8. Press Play in the application.
 
@@ -28,7 +28,7 @@ Select **ZX LIBRARY** to browse the ZXInfo catalog by letter or search by title.
 
 Use **FAVORITE** to save a game and **FAVORITES** to access saved entries, including offline. Downloads require Internet access and saved tape availability is checked again before downloading. Catalog results are cached temporarily. Cancel a download or tape preparation to retain the previous tape.
 
-The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Computing. It filters for available, non-adult entries with supported download paths. Availability does not imply permission to redistribute a game. External services and content remain subject to their own terms and rights. Catalog access may be unavailable or change over time.
+The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Computing. It lists available and distribution-denied non-adult entries. Games with distribution denied or no supported TZX files cannot be downloaded. Tap an author or publisher to browse related games. Availability is rechecked before every download. Availability does not imply permission to redistribute a game. External services and content remain subject to their own terms and rights. Catalog access may be unavailable or change over time.
 
 ## Features
 
@@ -44,7 +44,7 @@ The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Comput
 - Tape stop and resume handling.
 - Game information and hardware information display. Custom information blocks are parsed without a Decode Info button on the main screen.
 - Device-independent nine-band DSP equalizer, adjustable preamp and filter Q.
-- Optional independent DSP profile for Generalized Data (0x19), soft peak limiter, digital silence preservation and signal monitoring.
+- Independent DSP profile for Generalized Data (0x19), soft peak limiter, digital silence preservation and signal monitoring.
 - Background tape preparation, audio focus and audio disconnection handling.
 - Light and dark themes with a Sinclair-inspired red palette, pink favorite action and red/green/yellow transport controls.
 - ZXInfo library, title search, persistent favorites and cancellable TZX/ZIP downloads.
@@ -165,18 +165,21 @@ This correction has been successfully validated on real ZX Spectrum 48K+ hardwar
 
 ## Audio DSP
 
-The default **48K Boost** preset uses +4 dB preamp, Q = 2.5, +8 dB at 63, 125 and 250 Hz, and 0 dB at all remaining bands (500 Hz to 16 kHz). The soft peak limiter and digital silence preservation are disabled by default.
+Low is the default on first launch. The global Equalizer ON/OFF switch bypasses both EQ and preamp without losing the selected profile. Generalized Data (0x19) always has independent DSP settings when enabled.
 
-- Off: disables the equalizer bands; preamp and other DSP options remain independent.
-- 48K Boost: restores the optimized preset.
-- Custom: manually adjust nine bands, preamp and Q.
-- Independent DSP for 0x19: optionally use a separate profile for Generalized Data blocks. Disabled by default; its initial settings match the 48K Boost preset.
+| Preset | General preamp / EQ | 0x19 preamp / EQ |
+|--------|---------------------|------------------|
+| Low    | +2 / 2,2,2,2        | +2 / 4,4,4,2     |
+| Medium | +5 / 4,4,4,4        | +4 / 4,4,4,2     |
+| High   | +8 / 4,4,4,4        | +6 / 4,4,4,2     |
 
-### Troubleshooting turbo and 0x19 loads
+EQ values are in dB at 63, 125, 250 and 500 Hz; all remaining bands are zero. Fixed presets use Q = 2.5, with limiter and silence preservation disabled. Custom copies both profiles from the currently selected preset and allows manual adjustments. The selected preset, ON/OFF state and custom settings persist across app restarts.
 
-Analog audio output varies between Android devices. During v1.2.0 testing, the Samsung Galaxy S4 (LineageOS 18.0) required +6 to +8 dB preamp for successful Generalized Data (0x19) loads. This is a device-specific observation, not a universal recommendation.
+### Audio cable quality matters
 
-If a turbo or 0x19 load fails, start with 48K Boost (+4 dB) and adjust the preamp in 1 dB increments, retrying the load after each change. Keep the equalizer unchanged initially and monitor clipping; reduce gain if clipping increases or loading becomes less reliable. Use the lowest gain that loads reliably. For 0x19-specific problems, enable Independent DSP for 0x19 to adjust that profile without affecting other blocks.
+A reliable audio cable and secure contacts can make a substantial difference to loading. In testing on a real ZX Spectrum 48K+, replacing the previous cable with a better-quality cable substantially reduced the DSP gain needed on a Samsung Galaxy S7. The Galaxy S4 still required more reinforcement. Gold plating alone is not proof of better signal quality; the exact cause of the improvement was not measured.
+
+Check the cable, connectors and adapter before increasing DSP gain. Start with Low and use Medium or High only if necessary. For finer adjustment, select Custom and change preamp in 1 dB increments, monitoring clipping. The 500 Hz band proved important in the tested setup: omitting its +2 dB boost from Low caused pilot detection and loading failures. Results vary with hardware; use the lowest gain that loads reliably. Adjust the separate 0x19 profile for Generalized Data loads if needed.
 
 DSP processing does not resample the signal or change the number of generated samples. Filter response and analog output can still affect detected pulse edges. Signal monitoring reports peak level and samples exceeding full scale before limiting.
 
@@ -231,7 +234,7 @@ Free of charge for private, personal, non-commercial use only. Personal modifica
 
 ## Project status
 
-Version documented: **v1.2.0**.
+Version documented: **v1.3.0**.
 
 This project prioritizes faithful tape reproduction on real ZX Spectrum hardware. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, Android device and Spectrum model, and the observed behavior.
 
