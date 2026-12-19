@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.5.0
+
+### Added
+
+- Save multiple named DSP profiles locally, including complete General and Block 0x19 settings and the Equalizer ON/OFF state.
+- Restore saved configurations from a case-insensitive alphabetical dropdown into Custom for further adjustments.
+- Explicit confirmation for replacing or deleting saved profiles, and an indicator for unsaved changes.
+
+### Changed
+
+- Show General and Block 0x19 selectors only for loaded tapes containing Generalized Data (0x19); otherwise show General settings directly.
+- Preserve hidden 0x19 settings and existing normal DSP preferences and saved profiles.
+- Retain the proven nine-band DSP equalizer, factory presets, 48 kHz audio engine and TAP/TZX playback behavior unchanged.
+
+### Documentation
+
+- Document creating, selecting, updating and deleting saved DSP profiles.
+- Update the app version to 1.5.0 (versionCode 9).
+
 ## v1.4.0
 
 - Add local TAP playback using the existing standard-speed tape engine.

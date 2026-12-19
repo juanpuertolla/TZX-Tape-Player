@@ -3,7 +3,7 @@
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Language](https://img.shields.io/badge/language-Kotlin-purple)
 ![Audio](https://img.shields.io/badge/audio-48%20kHz%20PCM-blue)
-![Version](https://img.shields.io/badge/version-1.4.0-red)
+![Version](https://img.shields.io/badge/version-1.5.0-red)
 
 **An Android TAP and TZX tape player designed for real ZX Spectrum computers.**
 
@@ -44,7 +44,8 @@ The library uses the ZXInfo v5 API and retrieves tape files from Spectrum Comput
 - Tape stop and resume handling.
 - Game information and hardware information display. Custom information blocks are parsed without a Decode Info button on the main screen.
 - Device-independent nine-band DSP equalizer, adjustable preamp and filter Q.
-- Independent DSP profile for Generalized Data (0x19), soft peak limiter, digital silence preservation and signal monitoring.
+- Independent DSP profile for Generalized Data (0x19), soft peak limiter, digital silence preservation and signal monitoring. The 0x19 controls are shown only when the loaded tape contains that block type.
+- Named DSP profiles with alphabetical selection, persistent storage, explicit overwrite confirmation and deletion.
 - Background tape preparation, audio focus and audio disconnection handling.
 - Light and dark themes with a Sinclair-inspired red palette, pink favorite action and red/green/yellow transport controls.
 - ZXInfo library, title search, persistent favorites and cancellable TAP, TZX and ZIP downloads.
@@ -179,6 +180,21 @@ Low is the default on first launch. The global Equalizer ON/OFF switch bypasses 
 
 EQ values are in dB at 63, 125, 250 and 500 Hz; all remaining bands are zero. Fixed presets use Q = 2.5, with limiter and silence preservation disabled. Custom copies both profiles from the currently selected preset and allows manual adjustments. The selected preset, ON/OFF state and custom settings persist across app restarts.
 
+### Saved DSP profiles
+
+Use the **SAVE** button at the top of the Audio DSP menu to store the current settings under a name, such as a game or loader name. A saved profile includes the Equalizer ON/OFF state and the complete General and Block 0x19 configurations: preamp, all nine band gains, Filter Q, soft peak limiter and preserve digital silence.
+
+- Select a saved name from **Saved profiles** to restore its settings into Custom. Profiles are listed alphabetically, ignoring case.
+- Enter a new name to save a separate profile. A matching existing name requires **REPLACE** confirmation.
+- An asterisk indicates unsaved changes to the selected named profile. Changes affect the current working settings, but do not modify the saved snapshot until explicitly saved.
+- Choose **Delete selected profile** from the dropdown and confirm to remove the saved snapshot; this leaves the current DSP settings unchanged.
+
+Named profiles are stored locally on the Android device and survive app restarts and normal updates. They are selected manually, not automatically linked to a particular tape or ZXInfo game. Uninstalling the app or clearing its data may remove saved profiles.
+
+The **General / Block 0x19** selectors appear only when the currently loaded tape contains Generalized Data blocks (0x19). For TAP files, TZX tapes without these blocks, or when no tape is loaded, the Audio DSP menu displays General settings directly. Hidden 0x19 settings are retained in the saved profile and can be edited when an appropriate TZX file is loaded.
+
+The original nine-band equalizer and established Low, Medium and High factory presets are retained unchanged.
+
 ### Audio cable quality matters
 
 A reliable audio cable and secure contacts can make a substantial difference to loading. In testing on a real ZX Spectrum 48K+, replacing the previous cable with a better-quality cable substantially reduced the DSP gain needed on a Samsung Galaxy S7. The Galaxy S4 still required more reinforcement. Gold plating alone is not proof of better signal quality; the exact cause of the improvement was not measured.
@@ -216,17 +232,18 @@ Release signing requires your own signing configuration and private key. Never c
 
 ## Project architecture
 
-| Component                               | Responsibility                                         |
-|-----------------------------------------|--------------------------------------------------------|
-| `TapParser.kt`                          | TAP parsing into standard-speed blocks                 |
-| `TzxParser.kt`                          | TZX file parsing and block interpretation              |
-| `PulseGenerator.kt`                     | Tape signal generation and PCM timing                  |
-| `AudioDsp.kt`                           | PCM equalization, gain, limiting and signal monitoring |
-| `MainActivity.kt`                       | Playback control, audio output and user interface      |
-| `ZxInfoClient.kt`                       | ZXInfo catalog queries and availability checks         |
-| `ZxLibraryScreen.kt`, `ZxGameDetail.kt` | Library and game detail UI                             |
-| `ZxFavorites.kt`, `ZxLibraryCache.kt`   | Persistent favorites and bounded catalog cache         |
-| `TzxDownloader.kt`, `ZxRequest.kt`      | Bounded downloads, cancellation and request deadlines  |
+| Component                               | Responsibility                                            |
+|-----------------------------------------|-----------------------------------------------------------|
+| `TapParser.kt`                          | TAP parsing into standard-speed blocks                    |
+| `TzxParser.kt`                          | TZX file parsing and block interpretation                 |
+| `PulseGenerator.kt`                     | Tape signal generation and PCM timing                     |
+| `AudioDsp.kt`                           | PCM equalization, gain, limiting and signal monitoring    |
+| `DspSavedProfiles.kt`                   | Persistent named DSP profile serialization and validation |
+| `MainActivity.kt`                       | Playback control, audio output and user interface         |
+| `ZxInfoClient.kt`                       | ZXInfo catalog queries and availability checks            |
+| `ZxLibraryScreen.kt`, `ZxGameDetail.kt` | Library and game detail UI                                |
+| `ZxFavorites.kt`, `ZxLibraryCache.kt`   | Persistent favorites and bounded catalog cache            |
+| `TzxDownloader.kt`, `ZxRequest.kt`      | Bounded downloads, cancellation and request deadlines     |
 
 ## License
 
@@ -238,7 +255,7 @@ Free of charge for private, personal, non-commercial use only. Personal modifica
 
 ## Project status
 
-Version documented: **v1.4.0**.
+Version documented: **v1.5.0**.
 
 This project prioritizes faithful tape reproduction on real ZX Spectrum hardware. Compatibility reports are welcome through [GitHub Issues](https://github.com/juanpuertolla/TZX-Tape-Player/issues). Please include the tape format, loader, Android device and Spectrum model, and the observed behavior.
 

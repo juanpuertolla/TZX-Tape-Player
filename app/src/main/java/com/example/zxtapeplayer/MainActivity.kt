@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
 
     // Modo de máquina para el bloque condicional 0x2A.
     private var mode48K by mutableStateOf(true)
+
     private fun presetProfile(mode: String, special: Boolean): DspProfile {
         val preamp = when (mode) { "Low" -> 2; "Medium" -> if (special) 4 else 5; "High" -> if (special) 6 else 8; else -> 0 }
         val gains = when (mode) {
@@ -95,7 +96,67 @@ class MainActivity : ComponentActivity() {
     private var specialDsp by mutableStateOf(presetProfile("Low", true))
     private var dspEnabled by mutableStateOf(true)
 
+    // Named snapshots share the original DSP settings file for upgrade compatibility.
+    private var savedDspProfiles by mutableStateOf<Map<String, DspSavedProfile>>(emptyMap())
+    private var selectedDspProfileName by mutableStateOf<String?>(null)
+    private fun normalizeSavedDsp(profile: DspProfile): DspProfile =
+        profile.copy(mode = "Custom", bands = profile.bands.toList(),
+            q = profile.q.toFloat().toDouble())
+
+    private fun currentDspSnapshot() = DspSavedProfile(
+        normalizeSavedDsp(generalDsp), normalizeSavedDsp(specialDsp), dspEnabled
+    )
+
+    private fun existingDspProfileName(name: String): String? =
+        savedDspProfiles.keys.firstOrNull { it.equals(name.trim(), ignoreCase = true) }
+
+    private fun saveNamedDspProfile(name: String, overwrite: Boolean): Boolean {
+        if (playing && !paused) return false
+        val cleanName = name.trim()
+        if (!DspSavedProfiles.validName(cleanName)) return false
+        val existing = existingDspProfileName(cleanName)
+        if (existing != null && !overwrite) return false
+        val savedName = existing ?: cleanName
+        val updated = savedDspProfiles + (savedName to currentDspSnapshot())
+        val editor = getSharedPreferences("audio_dsp_v1", MODE_PRIVATE).edit()
+        DspSavedProfiles.write(editor, updated).putString("named_selected", savedName).apply()
+        savedDspProfiles = updated
+        selectedDspProfileName = savedName
+        return true
+    }
+
+    private fun loadNamedDspProfile(name: String): Boolean {
+        if (playing && !paused) return false
+        val saved = savedDspProfiles[name] ?: return false
+        customGeneral = normalizeSavedDsp(saved.general)
+        customSpecial = normalizeSavedDsp(saved.special)
+        selectedPreset = "Custom"
+        generalDsp = customGeneral
+        specialDsp = customSpecial
+        dspEnabled = saved.enabled
+        selectedDspProfileName = name
+        publishDspConfig()
+        persistDsp()
+        return true
+    }
+
+    private fun deleteNamedDspProfile(name: String): Boolean {
+        if (playing && !paused || name !in savedDspProfiles) return false
+        val updated = savedDspProfiles - name
+        val editor = getSharedPreferences("audio_dsp_v1", MODE_PRIVATE).edit()
+        DspSavedProfiles.write(editor, updated)
+        if (selectedDspProfileName == name) {
+            editor.remove("named_selected")
+            selectedDspProfileName = null
+        }
+        editor.apply()
+        savedDspProfiles = updated
+        // Deleting a snapshot does not change the working EQ or its playback state.
+        return true
+    }
+
     private fun selectPreset(mode: String) {
+        if (mode != "Custom") selectedDspProfileName = null
         if (mode == "Custom" && selectedPreset != "Custom") {
             customGeneral = generalDsp.copy(mode = "Custom")
             customSpecial = specialDsp.copy(mode = "Custom")
@@ -110,6 +171,7 @@ class MainActivity : ComponentActivity() {
     private fun persistDsp() {
         val editor = getSharedPreferences("audio_dsp_v1", MODE_PRIVATE).edit()
         editor.putString("preset", selectedPreset).putBoolean("enabled", dspEnabled).remove("independent")
+        editor.putString("named_selected", selectedDspProfileName)
         for ((key, profile) in listOf("general" to customGeneral, "special" to customSpecial)) {
             editor.putInt("$key.preamp", profile.preamp)
             editor.putString("$key.bands", profile.bands.joinToString(","))
@@ -132,13 +194,17 @@ class MainActivity : ComponentActivity() {
                 silence = prefs.getBoolean("$key.silence", fallback.silence)
             )
         }.getOrDefault(fallback)
-        customGeneral = read("general", customGeneral)
-        customSpecial = read("special", customSpecial)
+        customGeneral = read("general", presetProfile("Low", false).copy(mode = "Custom"))
+        customSpecial = read("special", presetProfile("Low", true).copy(mode = "Custom"))
         val savedPreset = prefs.getString("preset", "Low")
         selectedPreset = savedPreset?.takeIf { it in listOf("Low", "Medium", "High", "Custom") } ?: "Low"
         generalDsp = if (selectedPreset == "Custom") customGeneral else presetProfile(selectedPreset, false)
         specialDsp = if (selectedPreset == "Custom") customSpecial else presetProfile(selectedPreset, true)
         dspEnabled = prefs.getBoolean("enabled", savedPreset != "Off")
+        savedDspProfiles = DspSavedProfiles.read(prefs).mapValues { (_, saved) ->
+            saved.copy(general = normalizeSavedDsp(saved.general), special = normalizeSavedDsp(saved.special))
+        }
+        selectedDspProfileName = prefs.getString("named_selected", null)?.takeIf { it in savedDspProfiles }
         publishDspConfig()
     }
     private data class PlaybackDspConfig(val general: DspProfile, val special: DspProfile)
@@ -1638,15 +1704,29 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AudioSettingsDialog(onClose: () -> Unit) {
-        var edit19 by remember { mutableStateOf(false) }
+        val tape = loadedTzx
+        val hasBlock19 = remember(tape) {
+            tape?.blocks?.any { it is TzxBlock.GeneralizedData } == true
+        }
+        // Never edit the special profile when the current tape has no 0x19 blocks.
+        var requestedEdit19 by remember(tape) { mutableStateOf(false) }
+        val edit19 = hasBlock19 && requestedEdit19
+        var profilesExpanded by remember { mutableStateOf(false) }
+        var showSaveProfile by remember { mutableStateOf(false) }
+        var profileName by remember { mutableStateOf("") }
+        var deleteProfileName by remember { mutableStateOf<String?>(null) }
         val editable = !playing || paused
+        val activeName = selectedDspProfileName
+        val savedSnapshot = activeName?.let { savedDspProfiles[it] }
+        val namedProfileModified = savedSnapshot != null && savedSnapshot != currentDspSnapshot()
         val profile = if (edit19) specialDsp else generalDsp
         val stats = if (edit19) specialStats else generalStats
         val customEditable = editable && selectedPreset == "Custom"
         fun update(value: DspProfile) {
             if (!customEditable) return
-            if (edit19) { customSpecial = value.copy(mode = "Custom"); specialDsp = customSpecial }
-            else { customGeneral = value.copy(mode = "Custom"); generalDsp = customGeneral }
+            val custom = value.copy(mode = "Custom")
+            if (edit19) { customSpecial = custom; specialDsp = customSpecial }
+            else { customGeneral = custom; generalDsp = customGeneral }
             publishDspConfig()
             persistDsp()
         }
@@ -1654,79 +1734,184 @@ class MainActivity : ComponentActivity() {
             onDismissRequest = onClose,
             title = { Text("Audio DSP") },
             text = {
-                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilterChip(selected = !edit19, onClick = { edit19 = false }, label = { Text("General") })
-                        FilterChip(selected = edit19, onClick = { edit19 = true }, label = { Text("Block 0x19") })
-                    }
-                    if (!editable) Text("Pause or stop playback to change settings.")
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Equalizer", modifier = Modifier.weight(1f))
-                        Text(if (dspEnabled) "ON" else "OFF", modifier = Modifier.padding(end = 8.dp))
-                        Switch(checked = dspEnabled, enabled = editable, onCheckedChange = {
-                            dspEnabled = it
-                            publishDspConfig()
-                            persistDsp()
-                        }, modifier = Modifier.semantics { contentDescription = "Equalizer" })
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        for (mode in listOf("Low", "Medium", "High", "Custom")) {
-                            val selected = selectedPreset == mode
-                            Button(onClick = { selectPreset(mode) }, enabled = editable,
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 1.dp, vertical = 4.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )) {
-                                Text(mode, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { profilesExpanded = true },
+                                enabled = editable && savedDspProfiles.isNotEmpty(),
+                                shape = RoundedCornerShape(6.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(activeName?.let { if (namedProfileModified) "$it *" else it } ?: "Saved profiles",
+                                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f))
+                                Text("▾", modifier = Modifier.padding(start = 4.dp))
+                            }
+                            DropdownMenu(expanded = profilesExpanded, onDismissRequest = { profilesExpanded = false }) {
+                                for (name in savedDspProfiles.keys.sortedWith(String.CASE_INSENSITIVE_ORDER)) {
+                                    DropdownMenuItem(
+                                        text = { Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                            fontWeight = if (name == activeName) FontWeight.Bold else FontWeight.Normal) },
+                                        enabled = editable,
+                                        onClick = { profilesExpanded = false; loadNamedDspProfile(name) }
+                                    )
+                                }
+                                if (activeName != null) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Delete selected profile", color = MaterialTheme.colorScheme.error) },
+                                        enabled = editable,
+                                        onClick = { profilesExpanded = false; deleteProfileName = activeName }
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (!dspEnabled) Text("DSP bypassed. Profile settings are retained.")
-                    if (selectedPreset != "Custom") Text("Select Custom to edit DSP values.")
-                    Text("Preamp: ${profile.preamp} dB")
-                    Slider(value = profile.preamp.toFloat(), valueRange = -12f..12f, steps = 23,
-                        enabled = customEditable, onValueChange = { update(profile.copy(preamp = it.roundToInt())) })
-                    Text("Band gains (individual, approximate combined response)")
-                    AudioDsp.frequencies.forEachIndexed { index, hz ->
-                        val db = if (profile.mode == "Off") 0 else profile.bands[index]
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("$hz Hz", style = MaterialTheme.typography.bodySmall)
-                            Text("$db dB", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Slider(value = db.toFloat(), valueRange = -12f..12f, steps = 23,
-                            enabled = customEditable, onValueChange = { value ->
-                                update(profile.copy(mode = "Custom", bands = profile.bands.toMutableList().apply { set(index, value.roundToInt()) }))
-                            })
-                    }
-                    Text("Filter Q: %.3f".format(profile.q))
-                    Slider(value = profile.q.toFloat(), valueRange = 0.5f..5f, enabled = customEditable,
-                        onValueChange = { update(profile.copy(q = it.toDouble())) })
-                    for (values in listOf(listOf(kotlin.math.sqrt(2.0), 2.0, 2.5), listOf(3.0, 4.0))) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (q in values) FilterChip(selected = profile.q == q, enabled = customEditable,
-                                onClick = { update(profile.copy(q = q)) }, label = { Text("%.3f".format(q)) })
+                        Button(onClick = {
+                            profileName = activeName.orEmpty()
+                            showSaveProfile = true
+                        }, enabled = editable, shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                            Text("SAVE", fontSize = 12.sp)
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = profile.limiter, enabled = customEditable, onCheckedChange = { update(profile.copy(limiter = it)) })
-                        Text("Soft peak limiter")
+                    if (namedProfileModified) {
+                        Text("* Unsaved changes", style = MaterialTheme.typography.bodySmall)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = profile.silence, enabled = customEditable, onCheckedChange = { update(profile.copy(silence = it)) })
-                        Text("Preserve digital silence")
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        if (hasBlock19) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FilterChip(selected = !edit19, onClick = { requestedEdit19 = false }, label = { Text("General") })
+                                FilterChip(selected = edit19, onClick = { requestedEdit19 = true }, label = { Text("Block 0x19") })
+                            }
+                        }
+                        if (!editable) Text("Pause or stop playback to change settings.")
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Equalizer", modifier = Modifier.weight(1f))
+                            Text(if (dspEnabled) "ON" else "OFF", modifier = Modifier.padding(end = 8.dp))
+                            Switch(checked = dspEnabled, enabled = editable, onCheckedChange = {
+                                dspEnabled = it
+                                publishDspConfig()
+                                persistDsp()
+                            }, modifier = Modifier.semantics { contentDescription = "Equalizer" })
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            for (mode in listOf("Low", "Medium", "High", "Custom")) {
+                                val selected = selectedPreset == mode
+                                Button(onClick = { selectPreset(mode) }, enabled = editable,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 1.dp, vertical = 4.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )) {
+                                    Text(mode, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                        if (!dspEnabled) Text("DSP bypassed. Profile settings are retained.")
+                        if (selectedPreset != "Custom") Text("Select Custom to edit DSP values.")
+                        Text("Preamp: ${profile.preamp} dB")
+                        Slider(value = profile.preamp.toFloat(), valueRange = -12f..12f, steps = 23,
+                            enabled = customEditable, onValueChange = { update(profile.copy(preamp = it.roundToInt())) })
+                        Text("Band gains (individual, approximate combined response)")
+                        AudioDsp.frequencies.forEachIndexed { index, hz ->
+                            val db = if (profile.mode == "Off") 0 else profile.bands[index]
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("$hz Hz", style = MaterialTheme.typography.bodySmall)
+                                Text("$db dB", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Slider(value = db.toFloat(), valueRange = -12f..12f, steps = 23,
+                                enabled = customEditable, onValueChange = { value ->
+                                    update(profile.copy(mode = "Custom", bands = profile.bands.toMutableList().apply { set(index, value.roundToInt()) }))
+                                })
+                        }
+                        Text("Filter Q: %.3f".format(profile.q))
+                        Slider(value = profile.q.toFloat(), valueRange = 0.5f..5f, enabled = customEditable,
+                            onValueChange = { update(profile.copy(q = it.toDouble())) })
+                        for (values in listOf(listOf(kotlin.math.sqrt(2.0), 2.0, 2.5), listOf(3.0, 4.0))) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (q in values) FilterChip(selected = profile.q.toFloat() == q.toFloat(), enabled = customEditable,
+                                    onClick = { update(profile.copy(q = q)) }, label = { Text("%.3f".format(q)) })
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = profile.limiter, enabled = customEditable, onCheckedChange = { update(profile.copy(limiter = it)) })
+                            Text("Soft peak limiter")
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = profile.silence, enabled = customEditable, onCheckedChange = { update(profile.copy(silence = it)) })
+                            Text("Preserve digital silence")
+                        }
+                        HorizontalDivider()
+                        Text("Signal monitoring (session, before limiter)")
+                        Text("Peak: ${stats.dbfs} dBFS")
+                        Text("Over full scale: %.2f%% (%d / %d)".format(stats.percent, stats.clipped, stats.samples))
+                        LinearProgressIndicator(progress = { (stats.percent / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
                     }
-                    HorizontalDivider()
-                    Text("Signal monitoring (before limiter)")
-                    Text("Peak: ${stats.dbfs} dBFS")
-                    Text("Over full scale: %.2f%% (%d / %d)".format(stats.percent, stats.clipped, stats.samples))
-                    LinearProgressIndicator(progress = { (stats.percent / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
                 }
             },
             dismissButton = { TextButton(enabled = customEditable, onClick = { update(presetProfile("Low", edit19).copy(mode = "Custom")) }) { Text("RESET") } },
             confirmButton = { TextButton(onClick = onClose) { Text("CLOSE") } }
         )
+
+        if (showSaveProfile) {
+            val cleanName = profileName.trim()
+            val validName = DspSavedProfiles.validName(cleanName)
+            val existing = existingDspProfileName(cleanName)
+            AlertDialog(
+                onDismissRequest = { showSaveProfile = false },
+                title = { Text("Save DSP profile") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = profileName,
+                            onValueChange = { profileName = it },
+                            label = { Text("Profile name") },
+                            placeholder = { Text("e.g. Knight Lore") },
+                            singleLine = true,
+                            isError = profileName.isNotBlank() && !validName,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (profileName.isNotBlank() && !validName) {
+                            Text("Enter a name of up to 64 characters.", color = MaterialTheme.colorScheme.error)
+                        }
+                        Text(if (hasBlock19) {
+                            "Saves General and Block 0x19 settings. Enter a new name to create another profile."
+                        } else {
+                            "Saves the current DSP configuration. Enter a new name to create another profile."
+                        })
+                        if (existing != null) {
+                            Text("A profile named ‘$existing’ already exists. Replace its saved settings?",
+                                color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+                dismissButton = { TextButton(onClick = { showSaveProfile = false }) { Text("CANCEL") } },
+                confirmButton = {
+                    TextButton(enabled = editable && validName, onClick = {
+                        if (saveNamedDspProfile(cleanName, overwrite = existing != null)) showSaveProfile = false
+                    }) { Text(if (existing == null) "SAVE" else "REPLACE") }
+                }
+            )
+        }
+
+        deleteProfileName?.let { name ->
+            AlertDialog(
+                onDismissRequest = { deleteProfileName = null },
+                title = { Text("Delete DSP profile?") },
+                text = { Text("Delete ‘$name’? The current EQ settings will not change.") },
+                dismissButton = { TextButton(onClick = { deleteProfileName = null }) { Text("CANCEL") } },
+                confirmButton = {
+                    TextButton(enabled = editable, onClick = {
+                        if (deleteNamedDspProfile(name)) deleteProfileName = null
+                    }) { Text("DELETE", color = MaterialTheme.colorScheme.error) }
+                }
+            )
+        }
     }
 
     private fun openHelpLink(url: String) {
