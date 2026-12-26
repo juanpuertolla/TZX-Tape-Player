@@ -9,12 +9,40 @@
 
 ZX Spectrum Tape Player converts TAP and TZX tape images into audio that can be played directly from an Android device. Its main goal is accurate tape signal reproduction, including complex custom loaders, while following the TZX format specification.
 
+## Screenshots
+
+Real Android screenshots from ZX Spectrum Tape Player, showing the playback screen, ZXInfo library and the named DSP profiles introduced in v1.5.0.
+
+| Player (dark) | Tape playback | Player (light) |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/player-ready.webp" width="220" alt="Player with a TZX tape loaded in dark mode"> | <img src="docs/screenshots/player-playing.webp" width="220" alt="Turbo block playback with tape and block progress"> | <img src="docs/screenshots/player-light.webp" width="220" alt="Player in light mode with tape information"> |
+| Tape ready | Playing a turbo block | Light theme |
+
+| ZX Library | Game details | Favorites |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/zx-library.webp" width="220" alt="ZXInfo alphabetic directory and title search"> | <img src="docs/screenshots/game-tap-tzx.webp" width="220" alt="Game detail with a running screen and TAP and TZX choices"> | <img src="docs/screenshots/favorites.webp" width="220" alt="Saved favorite games"> |
+| Browse and search | Choose a tape format | Saved games |
+
+| Audio DSP | Tape editions | Player without a tape |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/audio-dsp.webp" width="220" alt="Nine-band equalizer and named DSP profiles"> | <img src="docs/screenshots/game-editions.webp" width="220" alt="Game detail with multiple tape editions"> | <img src="docs/screenshots/player-empty.webp" width="220" alt="Main player with no tape loaded"> |
+| Named DSP profiles | Select a release | Start screen |
+
+Game screenshots and catalog metadata shown in the app are provided by ZXInfo and its upstream sources; game content belongs to the respective rights holders.
+
+## Illustrated user manual
+
+A practical guide to connecting a real Spectrum, using the player, browsing ZXInfo, selecting tape editions, managing favorites and tuning the DSP.
+
+- [English user manual (PDF)](docs/ZX_Spectrum_Tape_Player_User_Manual_EN.pdf)
+- [Manual de usuario en español (PDF)](docs/ZX_Spectrum_Tape_Player_Manual_ES.pdf)
+
 ## How to use
 
 1. Open a TAP or TZX file in the application.
 2. Select the appropriate 48K or 128K mode.
 3. Disable all native audio processing on the Android device, including system equalization, sound enhancement, surround effects and volume normalization.
-4. Connect the Android device's headphone output to the Spectrum's EAR input using a 3.5 mm stereo (TRS) audio cable and a stereo-to-mono adapter at the Spectrum end only. Keep the connection at the Android device end stereo. Use an adapter suitable for combining stereo audio outputs.
+4. Connect the Android device's audio output directly to the Spectrum's EAR input with a 3.5 mm mono-to-mono (TS) audio cable. The original mono cassette cable supplied with the ZX Spectrum has been tested and works perfectly with the tested setup; no adapter is required. If the device requires a stereo connection, a stereo (TRS) cable with a suitable stereo-to-mono adapter at the Spectrum end is also an option.
 5. With the cable connected to the Spectrum (not headphones), set the headphone output volume to maximum.
 6. Select the **Low** preset in the Audio DSP menu (enabled by default).
 7. Prepare the Spectrum to load the tape (for example, `LOAD ""` in 48K BASIC).
@@ -197,9 +225,9 @@ The original nine-band equalizer and established Low, Medium and High factory pr
 
 ### Audio cable quality matters
 
-A reliable audio cable and secure contacts can make a substantial difference to loading. In testing on a real ZX Spectrum 48K+, replacing the previous cable with a better-quality cable substantially reduced the DSP gain needed on a Samsung Galaxy S7. The Galaxy S4 still required more reinforcement. Gold plating alone is not proof of better signal quality; the exact cause of the improvement was not measured.
+A reliable audio cable and secure contacts can make a substantial difference to loading. Direct mono-to-mono connection using the original ZX Spectrum cassette cable has also been tested successfully. A stereo-to-mono adapter is not required when the audio output works correctly with a mono cable. In testing on a real ZX Spectrum 48K+, replacing the previous cable with a better-quality cable substantially reduced the DSP gain needed on a Samsung Galaxy S7. The Galaxy S4 still required more reinforcement. Gold plating alone is not proof of better signal quality; the exact cause of the improvement was not measured.
 
-Check the cable, connectors and adapter before increasing DSP gain. Start with Low and use Medium or High only if necessary. For finer adjustment, select Custom and change preamp in 1 dB increments, monitoring clipping. The 500 Hz band proved important in the tested setup: omitting its +2 dB boost from Low caused pilot detection and loading failures. Results vary with hardware; use the lowest gain that loads reliably. Adjust the separate 0x19 profile for Generalized Data loads if needed.
+Check the cable, connectors and any adapter in use before increasing DSP gain. Start with Low and use Medium or High only if necessary. For finer adjustment, select Custom and change preamp in 1 dB increments, monitoring clipping. The 500 Hz band proved important in the tested setup: omitting its +2 dB boost from Low caused pilot detection and loading failures. Results vary with hardware; use the lowest gain that loads reliably. Adjust the separate 0x19 profile for Generalized Data loads if needed.
 
 DSP processing does not resample the signal or change the number of generated samples. Filter response and analog output can still affect detected pulse edges. Signal monitoring reports peak level and samples exceeding full scale before limiting.
 
@@ -232,18 +260,18 @@ Release signing requires your own signing configuration and private key. Never c
 
 ## Project architecture
 
-| Component                               | Responsibility                                            |
-|-----------------------------------------|-----------------------------------------------------------|
-| `TapParser.kt`                          | TAP parsing into standard-speed blocks                    |
-| `TzxParser.kt`                          | TZX file parsing and block interpretation                 |
-| `PulseGenerator.kt`                     | Tape signal generation and PCM timing                     |
-| `AudioDsp.kt`                           | PCM equalization, gain, limiting and signal monitoring    |
-| `DspSavedProfiles.kt`                   | Persistent named DSP profile serialization and validation |
-| `MainActivity.kt`                       | Playback control, audio output and user interface         |
-| `ZxInfoClient.kt`                       | ZXInfo catalog queries and availability checks            |
-| `ZxLibraryScreen.kt`, `ZxGameDetail.kt` | Library and game detail UI                                |
-| `ZxFavorites.kt`, `ZxLibraryCache.kt`   | Persistent favorites and bounded catalog cache            |
-| `TzxDownloader.kt`, `ZxRequest.kt`      | Bounded downloads, cancellation and request deadlines     |
+| Component           | Responsibility                                         |
+|---------------------|--------------------------------------------------------|
+| `TapParser.kt` | TAP parsing into standard-speed blocks |
+| `TzxParser.kt`      | TZX file parsing and block interpretation              |
+| `PulseGenerator.kt` | Tape signal generation and PCM timing                  |
+| `AudioDsp.kt`       | PCM equalization, gain, limiting and signal monitoring |
+| `DspSavedProfiles.kt` | Persistent named DSP profile serialization and validation |
+| `MainActivity.kt`   | Playback control, audio output and user interface      |
+| `ZxInfoClient.kt` | ZXInfo catalog queries and availability checks |
+| `ZxLibraryScreen.kt`, `ZxGameDetail.kt` | Library and game detail UI |
+| `ZxFavorites.kt`, `ZxLibraryCache.kt` | Persistent favorites and bounded catalog cache |
+| `TzxDownloader.kt`, `ZxRequest.kt` | Bounded downloads, cancellation and request deadlines |
 
 ## License
 
